@@ -22,3 +22,11 @@ python clicker.py --url "https://사이트주소/신청페이지" --selector "te
 | `--reload` | 정각에 새로고침 후 클릭 (버튼이 정각에 나타나는 페이지) |
 
 **선택자 찾는 법**: 버튼 우클릭 → 검사 → 해당 요소 우클릭 → Copy → Copy selector.
+
+## 모바일 이벤트 페이지 예시 (m.사이트)
+```bash
+python clicker.py --mobile --url "https://m.mimacstudy.com/mobile/ex/t1063/2026/1119/182315_indexfull.ds" --selector "text=신청하기" --time "2026-11-24 10:00:00"
+```
+- `--mobile`: 휴대폰 화면으로 엽니다. PC로 열면 PC 페이지로 넘어가는 사이트에 씁니다.
+- "신청하시겠습니까?" 같은 확인창은 자동으로 '확인'을 누르고, 결과 알림 문구("신청 완료", "마감" 등)는 터미널에 출력됩니다.
+- 버튼이 글자가 아니라 이미지라면 `text=` 대신 선택자를 쓰세요. 예: `img[alt*='신청']`, `a[href*='Apply']`

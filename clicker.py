@@ -66,14 +66,27 @@ def main():
     p.add_argument("--early-ms", type=int, default=0, help="네트워크 지연을 고려해 몇 ms 먼저 누를지 (기본 0)")
     p.add_argument("--reload", action="store_true", help="클릭 직전 페이지 새로고침 (버튼이 정각에 생기는 사이트용)")
     p.add_argument("--profile", default="./browser_profile", help="로그인 상태를 저장할 폴더")
+    p.add_argument("--mobile", action="store_true", help="휴대폰 화면으로 열기 (m.으로 시작하는 모바일 페이지용)")
     args = p.parse_args()
 
     target = datetime.strptime(args.time, "%Y-%m-%d %H:%M:%S.%f" if "." in args.time else "%Y-%m-%d %H:%M:%S")
     target_ts = target.timestamp() - args.early_ms / 1000
 
     with sync_playwright() as pw:
-        ctx = pw.chromium.launch_persistent_context(args.profile, headless=False, no_viewport=True)
+        if args.mobile:
+            opts = dict(pw.devices["iPhone 13"])
+            opts.pop("default_browser_type", None)
+            ctx = pw.chromium.launch_persistent_context(args.profile, headless=False, **opts)
+        else:
+            ctx = pw.chromium.launch_persistent_context(args.profile, headless=False, no_viewport=True)
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
+
+        # 이벤트 페이지의 "신청하시겠습니까?" 확인창은 '확인'으로 넘기고, 결과 알림창 문구는 화면에 출력
+        def on_dialog(d):
+            print(f"\n[팝업] {d.message}")
+            d.accept()
+        page.on("dialog", on_dialog)
+
         page.goto(args.url)
 
         input("\n브라우저에서 로그인/페이지 준비를 마친 뒤 Enter를 누르세요... ")
