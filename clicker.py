@@ -1,0 +1,103 @@
+"""
+정해진 시각에 웹페이지의 버튼을 '한 번' 클릭해 주는 프로그램.
+
+- 로그인, 좌석/옵션 선택, 결제 같은 건 하지 않습니다. 오직 지정한 버튼 클릭만 합니다.
+- 브라우저 창이 실제로 뜨므로, 로그인과 페이지 이동은 사용자가 직접 해 둡니다.
+- 사이트 서버 시계를 기준으로 시간을 맞춥니다(내 PC 시계가 틀려도 보정).
+
+사용 예:
+    python clicker.py --url "https://example.com/apply" \
+                      --selector "#applyBtn" \
+                      --time "2026-11-24 10:00:00"
+"""
+
+import argparse
+import time
+from datetime import datetime
+from email.utils import parsedate_to_datetime
+from urllib.request import Request, urlopen
+
+from playwright.sync_api import sync_playwright
+
+
+def server_offset(url: str, samples: int = 40) -> float:
+    """사이트 서버 시계 - 내 PC 시계 (초). 서버 Date 헤더의 '초가 바뀌는 순간'을 잡아 1초보다 정밀하게 추정."""
+    def server_second():
+        t0 = time.time()
+        with urlopen(Request(url, method="HEAD"), timeout=5) as r:
+            date = r.headers["Date"]
+        t1 = time.time()
+        return parsedate_to_datetime(date).timestamp(), (t0 + t1) / 2
+
+    try:
+        prev_srv, _ = server_second()
+        for _ in range(samples):
+            srv, local = server_second()
+            if srv != prev_srv:  # 방금 서버 시계의 초가 넘어감 → 이때 서버 시각 ≈ srv + 0
+                return srv - local
+            prev_srv = srv
+            time.sleep(0.05)
+        return srv - local + 0.5  # 경계를 못 잡으면 평균 오차(0.5초) 보정
+    except Exception as e:
+        print(f"[경고] 서버 시간 확인 실패({e}). 내 PC 시계를 그대로 사용합니다.")
+        return 0.0
+
+
+def wait_until(target_ts: float, offset: float) -> None:
+    """서버 기준 target_ts가 될 때까지 대기 (마지막 구간은 촘촘하게)."""
+    while True:
+        remain = target_ts - (time.time() + offset)
+        if remain <= 0:
+            return
+        if remain > 60:
+            print(f"  남은 시간: {remain:,.0f}초", end="\r")
+            time.sleep(30)
+        elif remain > 1:
+            time.sleep(remain - 0.9)
+        else:
+            time.sleep(0.001)
+
+
+def main():
+    p = argparse.ArgumentParser(description="정해진 시각에 버튼 한 번 클릭")
+    p.add_argument("--url", required=True, help="버튼이 있는 페이지 주소")
+    p.add_argument("--selector", required=True, help='클릭할 버튼 (CSS 선택자, 예: "#applyBtn" 또는 "text=신청하기")')
+    p.add_argument("--time", required=True, help='클릭 시각 "YYYY-MM-DD HH:MM:SS[.fff]" (한국시간 등 PC 기준 현지시각)')
+    p.add_argument("--early-ms", type=int, default=0, help="네트워크 지연을 고려해 몇 ms 먼저 누를지 (기본 0)")
+    p.add_argument("--reload", action="store_true", help="클릭 직전 페이지 새로고침 (버튼이 정각에 생기는 사이트용)")
+    p.add_argument("--profile", default="./browser_profile", help="로그인 상태를 저장할 폴더")
+    args = p.parse_args()
+
+    target = datetime.strptime(args.time, "%Y-%m-%d %H:%M:%S.%f" if "." in args.time else "%Y-%m-%d %H:%M:%S")
+    target_ts = target.timestamp() - args.early_ms / 1000
+
+    with sync_playwright() as pw:
+        ctx = pw.chromium.launch_persistent_context(args.profile, headless=False, no_viewport=True)
+        page = ctx.pages[0] if ctx.pages else ctx.new_page()
+        page.goto(args.url)
+
+        input("\n브라우저에서 로그인/페이지 준비를 마친 뒤 Enter를 누르세요... ")
+
+        offset = server_offset(page.url)
+        print(f"서버 시계 차이: {offset:+.3f}초 (서버가 {'빠름' if offset > 0 else '느림'})")
+        print(f"목표 시각: {target}  → 대기 시작")
+
+        if args.reload:
+            wait_until(target_ts, offset)
+            page.reload(wait_until="domcontentloaded")
+        else:
+            wait_until(target_ts, offset)
+
+        fired = time.time() + offset
+        btn = page.locator(args.selector).first
+        btn.click(timeout=10_000)  # 버튼이 활성화될 때까지 최대 10초 기다렸다가 1회 클릭
+        done = time.time() + offset
+
+        print(f"\n클릭 완료! 서버 기준 {datetime.fromtimestamp(done).strftime('%H:%M:%S.%f')[:-3]}"
+              f" (대기 시작 후 {1000 * (done - fired):.0f}ms)")
+        input("결과를 확인한 뒤 Enter를 누르면 브라우저가 닫힙니다... ")
+        ctx.close()
+
+
+if __name__ == "__main__":
+    main()
