@@ -116,6 +116,7 @@ def main():
     p.add_argument("--profile", default=os.path.join(HERE, "browser_profile"), help="로그인 상태를 저장할 폴더")
     p.add_argument("--ready", default="", help='--reload와 함께: 버튼 onclick에 이 글자가 있어야 오픈된 것으로 판단 (예: eventCheck)')
     p.add_argument("--max-reload", type=int, default=30, help="--ready가 안 보일 때 최대 새로고침 횟수 (기본 30)")
+    p.add_argument("--keepalive", type=float, default=240, help="기다리는 동안 몇 초마다 새로고침해 로그인 유지 (기본 240초, 0이면 끔)")
     p.add_argument("--mobile", action="store_true", help="휴대폰 화면으로 열기 (m.으로 시작하는 모바일 페이지용)")
     args = p.parse_args(sys.argv[1:] or easy_mode_args())
 
@@ -146,11 +147,58 @@ def main():
 
         page.goto(args.url)
 
-        input("\n브라우저에서 로그인/페이지 준비를 마친 뒤 Enter를 누르세요... ")
+        def logged_in():
+            """대성마이맥 페이지의 loginChk() 안 서버 표시로 로그인 여부 판단. 모르면 None."""
+            try:
+                html = page.content()
+            except Exception:
+                return None
+            if '"true" == "true"' in html:
+                return False
+            if '"false" == "true"' in html:
+                return True
+            return None
+
+        def warn_logged_out():
+            for _ in range(3):
+                print("\a")
+            print("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!")
+            print("!!  로그인이 풀렸습니다! 브라우저에서 다시 로그인해 주세요  !!")
+            print("!!  (로그인 후 이벤트 페이지로 돌아오기만 하면 됩니다)        !!")
+            print("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!")
+
+        while True:
+            input("\n브라우저에서 로그인/페이지 준비를 마친 뒤 Enter를 누르세요... ")
+            if logged_in() is False:
+                print("\n[확인] 아직 로그인이 안 된 것 같아요. 로그인하고 이벤트 페이지로 돌아온 뒤 다시 Enter를 누르세요.")
+                continue
+            break
+        event_url = args.url
 
         offset = server_offset(page.url)
         print(f"서버 시계 차이: {offset:+.3f}초 (서버가 {'빠름' if offset > 0 else '느림'})")
         print(f"목표 시각: {target}  → 대기 시작")
+
+        # 기다리는 동안 주기적으로 이벤트 페이지를 새로고침해서 로그인이 풀리지 않게 유지 (마지막은 1분 전)
+        if args.keepalive > 0:
+            while True:
+                remain = target_ts - (time.time() + offset)
+                if remain <= 60:
+                    break
+                time.sleep(max(1.0, min(args.keepalive, remain - 60)))
+                try:
+                    page.goto(event_url, wait_until="domcontentloaded")
+                except Exception as e:
+                    print(f"\n  (로그인 유지 새로고침 실패: {str(e).splitlines()[0][:60]})")
+                    continue
+                state = logged_in()
+                left = target_ts - (time.time() + offset)
+                if state is False:
+                    warn_logged_out()
+                elif state is True:
+                    print(f"  로그인 유지 확인 ✓  (남은 시간 {left / 60:.0f}분)        ")
+                else:
+                    print(f"  새로고침 완료 (남은 시간 {left / 60:.0f}분) - 브라우저에 로그인돼 있는지 눈으로도 확인하세요")
 
         wait_until(target_ts, offset)
         fired = time.time() + offset
@@ -178,6 +226,9 @@ def main():
                     if messages:
                         break
                     page.wait_for_timeout(100)
+                if messages and "로그인" in messages[-1]:
+                    result = "로그인이 풀려 있었습니다. 휴대폰/브라우저로 바로 직접 신청하세요!"
+                    break
                 if messages and any(w in messages[-1] for w in RETRY_WORDS):
                     print(f"  [{attempt}] 서버가 아직 준비 전이라고 답함 → 다시 시도")
                     time.sleep(0.2)
