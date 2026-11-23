@@ -25,6 +25,21 @@ from urllib.request import Request, urlopen
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
+
+class _Tee:
+    """화면에 찍히는 글자를 '클릭기록.txt'에도 남긴다 (창이 닫혀도 확인 가능)."""
+    def __init__(self, stream, path):
+        self.stream, self.file = stream, open(path, "a", encoding="utf-8")
+    def write(self, text):
+        self.stream.write(text)
+        self.file.write(text)
+        self.file.flush()
+    def flush(self):
+        self.stream.flush()
+
+
+sys.stdout = _Tee(sys.stdout, os.path.join(HERE, "클릭기록.txt"))
+
 try:
     from playwright.sync_api import sync_playwright
 except ImportError:
@@ -34,41 +49,23 @@ except ImportError:
     print("\n설치 완료!\n")
     from playwright.sync_api import sync_playwright
 
-EVENTS = {
-    "1": dict(name="정석준의 생각 SEASON ZERO 광클 (PC, 오후 5시)",
-              url="https://www.mimacstudy.com/ex/t1111/2026/1119_2/665563_indexfull.ds",
-              hour="17:00:00", mobile=False),
-    "2": dict(name="손승연 소노라마 교재 광클 (모바일, 오후 6시)",
-              url="https://m.mimacstudy.com/mobile/ex/t1063/2026/1119/182315_indexfull.ds",
-              hour="18:00:00", mobile=True),
-}
+EVENT_NAME = "정석준의 생각 SEASON ZERO 광클 이벤트"
+EVENT_URL = "https://www.mimacstudy.com/ex/t1111/2026/1119_2/665563_indexfull.ds"
+EVENT_DAY = 24            # 11월 24일 (마지막 날)
+EVENT_TIME = "17:00:00"   # 오후 5시
 
 
 def easy_mode_args():
-    """옵션 없이 더블클릭했을 때: 이벤트와 날짜를 물어서 설정을 만든다."""
+    """옵션 없이 더블클릭했을 때: 정석준 광클 이벤트 11/24 오후 5시로 바로 설정."""
     print("==========================================")
-    print("  대성마이맥 광클 이벤트 자동 클릭")
+    print(f"  {EVENT_NAME}")
+    print(f"  11월 {EVENT_DAY}일 오후 5시 정각 자동 클릭")
     print("==========================================")
-    for k, ev in EVENTS.items():
-        print(f"  {k}. {ev['name']}")
-    while True:
-        pick = input("\n이벤트 번호를 입력 후 Enter : ").strip()
-        if pick in EVENTS:
-            break
-        print("목록에 있는 번호만 입력해 주세요.")
-    ev = EVENTS[pick]
-    while True:
-        day = input('신청할 날짜의 "일"만 숫자로 입력 후 Enter (예: 24) : ').strip()
-        if day.isdigit() and 1 <= int(day) <= 31:
-            break
-        print("숫자만 입력해 주세요.")
-    day = int(day)
-    print(f"\n[{ev['name']}] 11월 {day}일 {ev['hour'][:5]} 정각에 자동 클릭합니다.")
-    print("잠시 후 열리는 브라우저에서 로그인하고, 이 창으로 돌아와 Enter를 누르세요.\n")
-    args = ["--reload", "--ready", "eventCheck", "--url", ev["url"],
-            "--selector", f"li:has-text('11월 {day}일') button.btn_enter",
-            "--time", f"2026-11-{day:02d} {ev['hour']}"]
-    return (["--mobile"] if ev["mobile"] else []) + args
+    print("잠시 후 열리는 브라우저에서 로그인하고,")
+    print("11월 24일 '참여하기' 버튼이 보이면 이 창으로 돌아와 Enter를 누르세요.\n")
+    return ["--reload", "--ready", "eventCheck", "--url", EVENT_URL,
+            "--selector", f"li:has-text('11월 {EVENT_DAY}일') button.btn_enter",
+            "--time", f"2026-11-{EVENT_DAY:02d} {EVENT_TIME}"]
 
 
 def server_offset(url: str, samples: int = 40) -> float:
@@ -122,6 +119,7 @@ def main():
     p.add_argument("--mobile", action="store_true", help="휴대폰 화면으로 열기 (m.으로 시작하는 모바일 페이지용)")
     args = p.parse_args(sys.argv[1:] or easy_mode_args())
 
+    print(f"\n===== 실행 {datetime.now():%Y-%m-%d %H:%M:%S} / 설정: {args.url} {args.selector} {args.time} =====")
     target = datetime.strptime(args.time, "%Y-%m-%d %H:%M:%S.%f" if "." in args.time else "%Y-%m-%d %H:%M:%S")
     target_ts = target.timestamp() - args.early_ms / 1000
 
@@ -157,39 +155,42 @@ def main():
         wait_until(target_ts, offset)
         fired = time.time() + offset
         btn = page.locator(args.selector).first
+        mask = btn.locator("xpath=ancestor::li[1]//*[contains(@class,'fl_mask')]")
 
-        if args.reload:
-            # 정각에 새로고침. --ready 문구가 버튼 onclick에 나타날 때까지(=서버가 오픈 상태 페이지를 줄 때까지) 몇 번 더 새로고침
-            for i in range(args.max_reload):
-                page.reload(wait_until="domcontentloaded")
-                if not args.ready:
+        # 정각: 새로고침 → (마감 표시면 중단) → 진짜 신청 버튼이면 클릭 → 서버가 "아직"이라 하면 다시 새로고침/클릭
+        RETRY_WORDS = ("참여 가능합니다", "오픈됩니다", "시스템 오류")
+        result = "시도 횟수를 모두 썼습니다. 직접 새로고침해서 눌러 주세요."
+        for attempt in range(1, args.max_reload + 1):
+            try:
+                if args.reload:
+                    page.reload(wait_until="domcontentloaded")
+                if mask.count() > 0:
+                    result = "이 날짜는 '선착순 마감' 표시가 떠 있습니다."
                     break
                 onclick = btn.get_attribute("onclick", timeout=5_000) or ""
-                if args.ready in onclick:
-                    break
-                print(f"  아직 오픈 전 페이지 ({i + 1}회차) → 다시 새로고침")
-                time.sleep(0.15)
-            else:
-                print("오픈된 페이지를 받지 못했습니다. 직접 새로고침해서 눌러 주세요.")
-                input("Enter를 누르면 종료합니다... ")
-                return
-
-        # 1회 클릭. 서버가 "아직 시간 전"(몇 ms 차이)이나 일시 오류로 답하면 잠깐 뒤 다시 누름(최대 5번)
-        RETRY_WORDS = ("참여 가능합니다", "오픈됩니다", "시스템 오류")
-        for attempt in range(5):
-            messages.clear()
-            btn.click(timeout=10_000)
-            for _ in range(30):  # 결과 팝업을 최대 3초 기다림
-                if messages:
-                    break
-                page.wait_for_timeout(100)
-            if not (messages and any(w in messages[-1] for w in RETRY_WORDS)):
+                if args.ready and args.ready not in onclick:
+                    print(f"  [{attempt}] 아직 오픈 전 페이지 → 다시 새로고침")
+                    time.sleep(0.15)
+                    continue
+                messages.clear()
+                btn.click(timeout=5_000)
+                for _ in range(30):  # 결과 팝업을 최대 3초 기다림
+                    if messages:
+                        break
+                    page.wait_for_timeout(100)
+                if messages and any(w in messages[-1] for w in RETRY_WORDS):
+                    print(f"  [{attempt}] 서버가 아직 준비 전이라고 답함 → 다시 시도")
+                    time.sleep(0.2)
+                    continue
+                result = messages[-1] if messages else "클릭은 했지만 결과 팝업이 안 보였습니다. 브라우저 화면을 확인하세요."
                 break
-            print("  → 서버가 아직 준비 전이라고 답함. 0.2초 뒤 다시 누릅니다.")
-            page.wait_for_timeout(200)
+            except Exception as e:
+                print(f"  [{attempt}] 문제 발생({str(e).splitlines()[0][:80]}) → 다시 시도")
+                time.sleep(0.2)
+        print(f"\n결과: {result}")
         done = time.time() + offset
 
-        print(f"\n클릭 완료! 서버 기준 {datetime.fromtimestamp(done).strftime('%H:%M:%S.%f')[:-3]}"
+        print(f"끝난 시각: 서버 기준 {datetime.fromtimestamp(done).strftime('%H:%M:%S.%f')[:-3]}"
               f" (대기 시작 후 {1000 * (done - fired):.0f}ms)")
         input("결과를 확인한 뒤 Enter를 누르면 브라우저가 닫힙니다... ")
         ctx.close()
@@ -199,6 +200,8 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as e:
+        import traceback
         print(f"\n[오류가 났어요] {e}")
-        print("이 창을 캡처해서 보여주세요.")
+        traceback.print_exc(file=sys.stdout)
+        print("이 창을 캡처하거나, 같은 폴더의 '클릭기록.txt'를 보여주세요.")
     input("\nEnter를 누르면 창이 닫힙니다...")
