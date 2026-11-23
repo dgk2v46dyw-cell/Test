@@ -34,24 +34,41 @@ except ImportError:
     print("\n설치 완료!\n")
     from playwright.sync_api import sync_playwright
 
-EVENT_URL = "https://m.mimacstudy.com/mobile/ex/t1063/2026/1119/182315_indexfull.ds"
+EVENTS = {
+    "1": dict(name="정석준의 생각 SEASON ZERO 광클 (PC, 오후 5시)",
+              url="https://www.mimacstudy.com/ex/t1111/2026/1119_2/665563_indexfull.ds",
+              hour="17:00:00", mobile=False),
+    "2": dict(name="손승연 소노라마 교재 광클 (모바일, 오후 6시)",
+              url="https://m.mimacstudy.com/mobile/ex/t1063/2026/1119/182315_indexfull.ds",
+              hour="18:00:00", mobile=True),
+}
 
 
 def easy_mode_args():
-    """옵션 없이 더블클릭했을 때: 대성마이맥 소노라마 광클 이벤트용 설정을 물어서 만든다."""
+    """옵션 없이 더블클릭했을 때: 이벤트와 날짜를 물어서 설정을 만든다."""
     print("==========================================")
-    print("  대성마이맥 소노라마 광클 이벤트 (매일 오후 6시)")
+    print("  대성마이맥 광클 이벤트 자동 클릭")
     print("==========================================")
+    for k, ev in EVENTS.items():
+        print(f"  {k}. {ev['name']}")
+    while True:
+        pick = input("\n이벤트 번호를 입력 후 Enter : ").strip()
+        if pick in EVENTS:
+            break
+        print("목록에 있는 번호만 입력해 주세요.")
+    ev = EVENTS[pick]
     while True:
         day = input('신청할 날짜의 "일"만 숫자로 입력 후 Enter (예: 24) : ').strip()
         if day.isdigit() and 1 <= int(day) <= 31:
             break
         print("숫자만 입력해 주세요.")
-    print(f"\n11월 {day}일 오후 6시 정각에 자동 클릭합니다.")
+    day = int(day)
+    print(f"\n[{ev['name']}] 11월 {day}일 {ev['hour'][:5]} 정각에 자동 클릭합니다.")
     print("잠시 후 열리는 브라우저에서 로그인하고, 이 창으로 돌아와 Enter를 누르세요.\n")
-    return ["--mobile", "--reload", "--ready", "eventCheck", "--url", EVENT_URL,
-            "--selector", f"li:has-text('11월 {int(day)}일') button.btn_enter",
-            "--time", f"2026-11-{int(day):02d} 18:00:00"]
+    args = ["--reload", "--ready", "eventCheck", "--url", ev["url"],
+            "--selector", f"li:has-text('11월 {day}일') button.btn_enter",
+            "--time", f"2026-11-{day:02d} {ev['hour']}"]
+    return (["--mobile"] if ev["mobile"] else []) + args
 
 
 def server_offset(url: str, samples: int = 40) -> float:
@@ -101,7 +118,7 @@ def main():
     p.add_argument("--reload", action="store_true", help="클릭 직전 페이지 새로고침 (버튼이 정각에 생기는 사이트용)")
     p.add_argument("--profile", default=os.path.join(HERE, "browser_profile"), help="로그인 상태를 저장할 폴더")
     p.add_argument("--ready", default="", help='--reload와 함께: 버튼 onclick에 이 글자가 있어야 오픈된 것으로 판단 (예: eventCheck)')
-    p.add_argument("--max-reload", type=int, default=10, help="--ready가 안 보일 때 최대 새로고침 횟수 (기본 10)")
+    p.add_argument("--max-reload", type=int, default=30, help="--ready가 안 보일 때 최대 새로고침 횟수 (기본 30)")
     p.add_argument("--mobile", action="store_true", help="휴대폰 화면으로 열기 (m.으로 시작하는 모바일 페이지용)")
     args = p.parse_args(sys.argv[1:] or easy_mode_args())
 
@@ -118,7 +135,10 @@ def main():
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
 
         # 이벤트 페이지의 "신청하시겠습니까?" 확인창은 '확인'으로 넘기고, 결과 알림창 문구는 화면에 출력
+        messages = []
+
         def on_dialog(d):
+            messages.append(d.message)
             print(f"\n[팝업] {d.message}")
             try:
                 d.accept()
@@ -154,7 +174,19 @@ def main():
                 input("Enter를 누르면 종료합니다... ")
                 return
 
-        btn.click(timeout=10_000)  # 버튼이 활성화될 때까지 최대 10초 기다렸다가 1회 클릭
+        # 1회 클릭. 서버가 "아직 시간 전"(몇 ms 차이)이나 일시 오류로 답하면 잠깐 뒤 다시 누름(최대 5번)
+        RETRY_WORDS = ("참여 가능합니다", "오픈됩니다", "시스템 오류")
+        for attempt in range(5):
+            messages.clear()
+            btn.click(timeout=10_000)
+            for _ in range(30):  # 결과 팝업을 최대 3초 기다림
+                if messages:
+                    break
+                page.wait_for_timeout(100)
+            if not (messages and any(w in messages[-1] for w in RETRY_WORDS)):
+                break
+            print("  → 서버가 아직 준비 전이라고 답함. 0.2초 뒤 다시 누릅니다.")
+            page.wait_for_timeout(200)
         done = time.time() + offset
 
         print(f"\n클릭 완료! 서버 기준 {datetime.fromtimestamp(done).strftime('%H:%M:%S.%f')[:-3]}"
