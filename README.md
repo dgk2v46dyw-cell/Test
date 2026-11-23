@@ -30,3 +30,14 @@ python clicker.py --mobile --url "https://m.mimacstudy.com/mobile/ex/t1063/2026/
 - `--mobile`: 휴대폰 화면으로 엽니다. PC로 열면 PC 페이지로 넘어가는 사이트에 씁니다.
 - "신청하시겠습니까?" 같은 확인창은 자동으로 '확인'을 누르고, 결과 알림 문구("신청 완료", "마감" 등)는 터미널에 출력됩니다.
 - 버튼이 글자가 아니라 이미지라면 `text=` 대신 선택자를 쓰세요. 예: `img[alt*='신청']`, `a[href*='Apply']`
+
+## 대성마이맥 손승연 소노라마 광클 이벤트 (매일 오후 6시)
+이 페이지는 **오픈 전에 받은 페이지의 버튼은 정각이 지나도 계속 "오픈됩니다" 알림만 띄웁니다.**
+오후 6시 이후에 새로 받은 페이지에서만 버튼이 실제 신청(`eventCheck`)으로 바뀌므로 `--reload --ready eventCheck`가 꼭 필요합니다.
+```bash
+python clicker.py --mobile --reload --ready eventCheck \
+  --url "https://m.mimacstudy.com/mobile/ex/t1063/2026/1119/182315_indexfull.ds" \
+  --selector "li:has-text('11월 24일') button.btn_enter" \
+  --time "2026-11-24 18:00:00"
+```
+날짜 부분(`11월 24일`, `2026-11-24`)만 그날에 맞게 바꾸세요. 아이디당 1회만 참여 가능합니다.

@@ -66,6 +66,8 @@ def main():
     p.add_argument("--early-ms", type=int, default=0, help="네트워크 지연을 고려해 몇 ms 먼저 누를지 (기본 0)")
     p.add_argument("--reload", action="store_true", help="클릭 직전 페이지 새로고침 (버튼이 정각에 생기는 사이트용)")
     p.add_argument("--profile", default="./browser_profile", help="로그인 상태를 저장할 폴더")
+    p.add_argument("--ready", default="", help='--reload와 함께: 버튼 onclick에 이 글자가 있어야 오픈된 것으로 판단 (예: eventCheck)')
+    p.add_argument("--max-reload", type=int, default=10, help="--ready가 안 보일 때 최대 새로고침 횟수 (기본 10)")
     p.add_argument("--mobile", action="store_true", help="휴대폰 화면으로 열기 (m.으로 시작하는 모바일 페이지용)")
     args = p.parse_args()
 
@@ -84,7 +86,10 @@ def main():
         # 이벤트 페이지의 "신청하시겠습니까?" 확인창은 '확인'으로 넘기고, 결과 알림창 문구는 화면에 출력
         def on_dialog(d):
             print(f"\n[팝업] {d.message}")
-            d.accept()
+            try:
+                d.accept()
+            except Exception:
+                pass
         page.on("dialog", on_dialog)
 
         page.goto(args.url)
@@ -95,14 +100,26 @@ def main():
         print(f"서버 시계 차이: {offset:+.3f}초 (서버가 {'빠름' if offset > 0 else '느림'})")
         print(f"목표 시각: {target}  → 대기 시작")
 
-        if args.reload:
-            wait_until(target_ts, offset)
-            page.reload(wait_until="domcontentloaded")
-        else:
-            wait_until(target_ts, offset)
-
+        wait_until(target_ts, offset)
         fired = time.time() + offset
         btn = page.locator(args.selector).first
+
+        if args.reload:
+            # 정각에 새로고침. --ready 문구가 버튼 onclick에 나타날 때까지(=서버가 오픈 상태 페이지를 줄 때까지) 몇 번 더 새로고침
+            for i in range(args.max_reload):
+                page.reload(wait_until="domcontentloaded")
+                if not args.ready:
+                    break
+                onclick = btn.get_attribute("onclick", timeout=5_000) or ""
+                if args.ready in onclick:
+                    break
+                print(f"  아직 오픈 전 페이지 ({i + 1}회차) → 다시 새로고침")
+                time.sleep(0.15)
+            else:
+                print("오픈된 페이지를 받지 못했습니다. 직접 새로고침해서 눌러 주세요.")
+                input("Enter를 누르면 종료합니다... ")
+                return
+
         btn.click(timeout=10_000)  # 버튼이 활성화될 때까지 최대 10초 기다렸다가 1회 클릭
         done = time.time() + offset
 
