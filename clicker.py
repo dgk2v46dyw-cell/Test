@@ -5,19 +5,53 @@
 - 브라우저 창이 실제로 뜨므로, 로그인과 페이지 이동은 사용자가 직접 해 둡니다.
 - 사이트 서버 시계를 기준으로 시간을 맞춥니다(내 PC 시계가 틀려도 보정).
 
-사용 예:
+가장 쉬운 사용법: 이 파일을 더블클릭 → 날짜 숫자 입력 → 로그인 → Enter.
+(처음 실행할 때 필요한 것들을 자동으로 설치합니다. 5~10분 걸릴 수 있어요.)
+
+직접 옵션을 줄 때 예:
     python clicker.py --url "https://example.com/apply" \
                       --selector "#applyBtn" \
                       --time "2026-11-24 10:00:00"
 """
 
 import argparse
+import os
+import subprocess
+import sys
 import time
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 from urllib.request import Request, urlopen
 
-from playwright.sync_api import sync_playwright
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+try:
+    from playwright.sync_api import sync_playwright
+except ImportError:
+    print("처음 실행이라 필요한 프로그램을 설치합니다. 5~10분 정도 기다려 주세요. 창을 닫지 마세요!\n")
+    subprocess.check_call([sys.executable, "-m", "pip", "install", "playwright"])
+    subprocess.check_call([sys.executable, "-m", "playwright", "install", "chromium"])
+    print("\n설치 완료!\n")
+    from playwright.sync_api import sync_playwright
+
+EVENT_URL = "https://m.mimacstudy.com/mobile/ex/t1063/2026/1119/182315_indexfull.ds"
+
+
+def easy_mode_args():
+    """옵션 없이 더블클릭했을 때: 대성마이맥 소노라마 광클 이벤트용 설정을 물어서 만든다."""
+    print("==========================================")
+    print("  대성마이맥 소노라마 광클 이벤트 (매일 오후 6시)")
+    print("==========================================")
+    while True:
+        day = input('신청할 날짜의 "일"만 숫자로 입력 후 Enter (예: 24) : ').strip()
+        if day.isdigit() and 1 <= int(day) <= 31:
+            break
+        print("숫자만 입력해 주세요.")
+    print(f"\n11월 {day}일 오후 6시 정각에 자동 클릭합니다.")
+    print("잠시 후 열리는 브라우저에서 로그인하고, 이 창으로 돌아와 Enter를 누르세요.\n")
+    return ["--mobile", "--reload", "--ready", "eventCheck", "--url", EVENT_URL,
+            "--selector", f"li:has-text('11월 {int(day)}일') button.btn_enter",
+            "--time", f"2026-11-{int(day):02d} 18:00:00"]
 
 
 def server_offset(url: str, samples: int = 40) -> float:
@@ -65,11 +99,11 @@ def main():
     p.add_argument("--time", required=True, help='클릭 시각 "YYYY-MM-DD HH:MM:SS[.fff]" (한국시간 등 PC 기준 현지시각)')
     p.add_argument("--early-ms", type=int, default=0, help="네트워크 지연을 고려해 몇 ms 먼저 누를지 (기본 0)")
     p.add_argument("--reload", action="store_true", help="클릭 직전 페이지 새로고침 (버튼이 정각에 생기는 사이트용)")
-    p.add_argument("--profile", default="./browser_profile", help="로그인 상태를 저장할 폴더")
+    p.add_argument("--profile", default=os.path.join(HERE, "browser_profile"), help="로그인 상태를 저장할 폴더")
     p.add_argument("--ready", default="", help='--reload와 함께: 버튼 onclick에 이 글자가 있어야 오픈된 것으로 판단 (예: eventCheck)')
     p.add_argument("--max-reload", type=int, default=10, help="--ready가 안 보일 때 최대 새로고침 횟수 (기본 10)")
     p.add_argument("--mobile", action="store_true", help="휴대폰 화면으로 열기 (m.으로 시작하는 모바일 페이지용)")
-    args = p.parse_args()
+    args = p.parse_args(sys.argv[1:] or easy_mode_args())
 
     target = datetime.strptime(args.time, "%Y-%m-%d %H:%M:%S.%f" if "." in args.time else "%Y-%m-%d %H:%M:%S")
     target_ts = target.timestamp() - args.early_ms / 1000
@@ -130,4 +164,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as e:
+        print(f"\n[오류가 났어요] {e}")
+        print("이 창을 캡처해서 보여주세요.")
+    input("\nEnter를 누르면 창이 닫힙니다...")
