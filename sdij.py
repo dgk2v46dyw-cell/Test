@@ -65,7 +65,9 @@ TARGET_EXAMPLE = """# 신청할 강좌를 우선순위 순서대로 한 줄에 �
 # 형식:  과목 | 핵심 단어들 (띄어쓰기로 구분)
 #  - 과목: 화면 위쪽 과목 버튼 이름 (국어, 영어, 수학, 과학, 사회, 한국사, 수리논술, 인문논술)
 #          거기서 못 찾으면 다른 과목 탭도 자동으로 찾아봅니다.
-#  - 핵심 단어: 강좌 칸(제목+태그)에 모두 들어 있어야 하는 단어들. 선생님 이름 + 종류 + 시작 시간 추천.
+#  - 핵심 단어: 첫 단어는 선생님 이름(필수), '요일 시간'도 필수 (예: 일 13:30).
+#    나머지 단어는 참고용: 후보가 여럿이면 더 많이 맞는 강좌를 고르고, 안 맞아도 경고만 하고 신청합니다.
+#    '확통/확률과통계'처럼 / 로 쓰면 둘 중 하나만 맞아도 됩니다.
 #  - 시간은 13:30 처럼 24시간 형식으로. 요일을 바로 앞에 쓰면 함께 맞춰 봅니다 (예: 일 13:30)
 #    (9:00 은 19:00 과 헷갈리지 않게 처리됩니다)
 #  - 줄 맨 앞에 # 이 있으면 무시합니다.
@@ -364,35 +366,50 @@ def _click_subject(page, subject):
     return True
 
 
-def _find_cards(page, keywords):
-    """핵심 단어가 모두 들어 있는 강좌 칸(버튼이 딱 1개인 칸)들."""
-    cards = page.locator("div.py-6")
-    # '일 13:30'처럼 요일 바로 뒤에 시간이 오면 '일요일 13:30'으로 묶어서 찾음 (토 13:30과 구분)
-    merged, i = [], 0
+DAYS = ("월", "화", "수", "목", "금", "토", "일")
+
+
+def _parse_keywords(keywords):
+    """필수 조건(선생님 이름 + 요일·시간)과 참고 조건(나머지 단어)으로 나눔."""
+    required, preferred, i = [], [], 0
     while i < len(keywords):
         kw = keywords[i]
         nxt = keywords[i + 1] if i + 1 < len(keywords) else ""
-        if kw in ("월", "화", "수", "목", "금", "토", "일") and re.fullmatch(r"\d{1,2}:\d{2}", nxt):
-            merged.append((kw, nxt))
+        if kw in DAYS and re.fullmatch(r"\d{1,2}:\d{2}", nxt):
+            h, m = nxt.split(":")
+            # '9:00'이 '19:00'에 걸리지 않게 앞에 숫자가 없을 때만 (09:00 / 9:00 둘 다 인정)
+            required.append(re.compile(rf"{kw}\s*(?<!\d)0?{int(h)}:{m}"))
             i += 2
+            continue
+        if re.fullmatch(r"\d{1,2}:\d{2}", kw):
+            h, m = kw.split(":")
+            required.append(re.compile(rf"(?<!\d)0?{int(h)}:{m}"))
+        elif i == 0:
+            required.append(kw)            # 첫 단어 = 선생님 이름 (필수)
         else:
-            merged.append((None, kw))
-            i += 1
-    for day, kw in merged:
-        m = re.fullmatch(r"(\d{1,2}):(\d{2})", kw)
-        if m:  # 시간: '9:00'이 '19:00'에 걸리지 않게, 앞에 숫자가 없을 때만 (09:00 / 9:00 둘 다 인정)
-            t = rf"(?<!\d)0?{int(m.group(1))}:{m.group(2)}"
-            cards = cards.filter(has_text=re.compile(rf"{day}\s*{t}" if day else t))
-        else:
-            cards = cards.filter(has_text=kw)
+            preferred.append(kw.split("/"))  # 나머지 = 참고 ('확통/확률과통계' = 둘 중 하나)
+        i += 1
+    return required, preferred
+
+
+def _find_cards(page, keywords):
+    """필수 조건이 모두 맞는 강좌 칸들을, 참고 단어가 많이 맞는 순으로. [(칸, 빠진 참고 단어들)]"""
+    required, preferred = _parse_keywords(keywords)
+    cards = page.locator("div.py-6")
+    for r in required:
+        cards = cards.filter(has_text=r)
     found = []
     try:
         for i in range(min(cards.count(), 20)):
             c = cards.nth(i)
-            if c.locator("button").count() == 1:
-                found.append(c)
+            if c.locator("button").count() != 1:
+                continue
+            text = " ".join(c.inner_text(timeout=3000).split())
+            missing = ["/".join(alts) for alts in preferred if not any(a in text for a in alts)]
+            found.append((c, missing))
     except Exception:
         pass
+    found.sort(key=lambda x: len(x[1]))  # 참고 단어가 많이 맞는 것 먼저 (같으면 화면 순서)
     return found
 
 
@@ -417,10 +434,12 @@ def apply_one(page, subject, name, current_subject, dry, alerts):
     if not found:
         return f"강좌를 찾지 못했습니다 (핵심 단어: {' / '.join(keywords)})"
     n = len(found)
+    card, missing = found[0]
     note = f" ['{where}' 탭에서 찾음]" if where != subject else ""
+    if missing:
+        note += f" (주의: '{', '.join(missing)}'는 강좌에 없었지만 선생님·요일·시간이 맞아 신청했어요)"
     if n > 1:
-        note += f" (주의: 조건에 맞는 강좌가 {n}개라 맨 위 것을 골랐어요)"
-    card = found[0]
+        note += f" (주의: 선생님·요일·시간이 같은 강좌가 {n}개라 참고 단어가 더 많이 맞는 것을 골랐어요)"
     try:
         title_txt = " ".join(card.inner_text(timeout=3000).split())
         print(f"    찾은 강좌: {title_txt[:80]}")
