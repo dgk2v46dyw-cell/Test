@@ -70,6 +70,21 @@ TARGET_EXAMPLE = """# 신청할 강좌를 우선순위 순서대로 한 줄에 �
 # 수학 | 홍길동T 수학 정규 토 09:00
 """
 APPLY_TEXTS = ("신청하기", "마감 대기등록")
+
+# 서버로 가는 요청 사이 최소 간격(초): 사람보다 빠르게 서버를 두드리지 않도록
+MIN_GAP = {"reload": 1.0, "apply": 0.7}
+_last_sent = {}
+
+
+def pace(kind):
+    """같은 종류의 직전 요청 이후 최소 간격이 지나기 전이면 그만큼 기다린다."""
+    gap = MIN_GAP[kind]
+    last = _last_sent.get(kind)
+    if last is not None:
+        wait = gap - (time.time() - last)
+        if wait > 0:
+            time.sleep(wait)
+    _last_sent[kind] = time.time()
 DONE_TEXTS = ("신청완료", "대기접수완료")
 LIST_TEXTS = APPLY_TEXTS + DONE_TEXTS + ("접수마감",)
 
@@ -264,6 +279,7 @@ def main():
             if ready:
                 break
             try:
+                pace("reload")
                 page.reload(wait_until="domcontentloaded", timeout=60000)
             except Exception as e:
                 print(f"  [{attempt}] 새로고침 문제({str(e).splitlines()[0][:60]}) → 다시")
@@ -381,6 +397,7 @@ def apply_one(page, subject, name, current_subject, dry, alerts):
             return f"[연습 OK] '{label}' → 확인창 '네/아니오' 정상 → '아니오' 누름 (실제 {kind} 안 함)" + note
 
         alerts.clear()
+        pace("apply")
         yes.click(timeout=3000)
 
         # 4) 결과: 안내창('확인') 또는 브라우저 알림
