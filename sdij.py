@@ -243,16 +243,35 @@ def main():
         wait_until(target_ts, offset)
         t0 = time.time()
 
-        # ── 오픈: 강좌 목록이 뜰 때까지 새로고침 ──
-        ready = False
+        # ── 오픈 ──
+        # 1) 새로고침 없이 먼저: 강좌 버튼이 이미 화면에 있으면(정각에 버튼이 바뀌는 방식) 그대로 진행
+        ready = list_ready()
+        if ready:
+            print("  강좌 버튼이 이미 화면에 있음 → 새로고침 없이 바로 신청 진행")
+        else:
+            # 화면이 저절로 바뀌는지 1초만 지켜봄 (코드상 '신청기간이 아닙니다'는 저절로 안 바뀜)
+            for _ in range(10):
+                page.wait_for_timeout(100)
+                if list_ready():
+                    ready = True
+                    print(f"  화면이 저절로 바뀜 → 새로고침 없이 진행 ({time.time() - t0:.2f}초)")
+                    break
+            if not ready:
+                print("  화면에 강좌 목록이 없음('신청기간이 아닙니다') → 새로고침해서 목록을 불러옵니다")
+
+        # 2) 그래도 목록이 없을 때만 새로고침
         for attempt in range(1, 41):
+            if ready:
+                break
             try:
-                page.reload(wait_until="domcontentloaded")
+                page.reload(wait_until="domcontentloaded", timeout=60000)
             except Exception as e:
                 print(f"  [{attempt}] 새로고침 문제({str(e).splitlines()[0][:60]}) → 다시")
                 time.sleep(0.3)
                 continue
-            deadline = time.time() + 6
+            # 서버가 느려도 응답이 올 때까지 기다림 (성급한 새로고침은 줄을 다시 서는 것과 같음)
+            deadline = time.time() + 40
+            slow_note = False
             while time.time() < deadline:
                 if list_ready():
                     ready = True
@@ -261,6 +280,11 @@ def main():
                     break
                 if login_state() is False:
                     break
+                if visible_text("오류가 발생했습니다", exact=False) or visible_text("다시 시도", exact=True):
+                    break
+                if not slow_note and time.time() > deadline - 35:
+                    print("  서버 응답이 느립니다. 새로고침하지 않고 계속 기다리는 중... (브라우저 건드리지 마세요)")
+                    slow_note = True
                 page.wait_for_timeout(100)
             if ready:
                 print(f"  강좌 목록 열림! ({attempt}번째 새로고침, {time.time() - t0:.2f}초)")
@@ -273,7 +297,7 @@ def main():
                     if login_state() is not False:
                         break
                 continue
-            print(f"  [{attempt}] 아직 '신청기간이 아닙니다' → 다시 새로고침")
+            print(f"  [{attempt}] 아직 목록이 안 열림 → 다시 새로고침")
             time.sleep(0.2)
         if not ready:
             print("\n강좌 목록이 열리지 않았습니다. 브라우저에서 직접 신청해 주세요!")
@@ -306,14 +330,14 @@ def apply_one(page, subject, name, current_subject, dry, alerts):
     # 1) 과목 탭
     if subject != current_subject:
         try:
-            page.get_by_text(subject, exact=True).first.click(timeout=3000)
+            page.get_by_text(subject, exact=True).first.click(timeout=10000)
             page.wait_for_timeout(300)
         except Exception:
             return f"'{subject}' 과목 버튼을 못 찾았습니다 (과목 이름 확인 필요)"
 
     # 2) 강좌 칸 찾기
     title = page.locator("p", has_text=name)
-    for _ in range(30):
+    for _ in range(150):  # 최대 15초 (서버가 느릴 때 대비)
         if title.count() > 0:
             break
         page.wait_for_timeout(100)
@@ -326,9 +350,18 @@ def apply_one(page, subject, name, current_subject, dry, alerts):
 
     for attempt in range(3):
         try:
-            label = btn.inner_text(timeout=3000).strip()
+            label = btn.inner_text(timeout=10000).strip()
         except Exception:
             return "신청 버튼을 찾지 못했습니다" + note
+        # 정각 직후 버튼 글자가 바뀌는 중일 수 있으니 최대 5초 지켜봄
+        for _ in range(50):
+            if label in APPLY_TEXTS or label in DONE_TEXTS:
+                break
+            page.wait_for_timeout(100)
+            try:
+                label = btn.inner_text(timeout=2000).strip()
+            except Exception:
+                pass
         if label in DONE_TEXTS:
             return f"이미 '{label}' 상태입니다" + note
         if label not in APPLY_TEXTS:
@@ -340,7 +373,7 @@ def apply_one(page, subject, name, current_subject, dry, alerts):
         yes = page.get_by_role("button", name="네", exact=True)
         no = page.get_by_role("button", name="아니오", exact=True)
         try:
-            yes.wait_for(state="visible", timeout=4000)
+            yes.wait_for(state="visible", timeout=10000)
         except Exception:
             return f"'{label}'을 눌렀지만 확인창이 안 떴습니다 (브라우저 확인)" + note
         if dry:
@@ -353,7 +386,7 @@ def apply_one(page, subject, name, current_subject, dry, alerts):
         # 4) 결과: 안내창('확인') 또는 브라우저 알림
         ok_btn = page.get_by_role("button", name="확인", exact=True)
         msg = None
-        for _ in range(100):  # 최대 10초
+        for _ in range(600):  # 최대 60초 (서버가 느려도 기다림. 이 사이에 다시 누르지 않음)
             if alerts:
                 msg = alerts[-1]
                 break
@@ -371,7 +404,7 @@ def apply_one(page, subject, name, current_subject, dry, alerts):
         msg = " ".join((msg or "결과 안내가 안 보였습니다").split())
         if msg.endswith(" 확인"):
             msg = msg[:-3]
-        if "실패" in msg and "다시 시도" in msg and attempt < 2:
+        if (("실패" in msg and "다시 시도" in msg) or "오류가 발생" in msg) and attempt < 2:
             print(f"    {msg} → 다시 시도")
             page.wait_for_timeout(300)
             continue
