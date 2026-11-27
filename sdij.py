@@ -1,0 +1,390 @@
+"""
+시대인재 수강신청 도우미 (myclass.sdij.com)
+
+더블클릭 → 1(예행연습: 목동, 실제 신청 안 함) 또는 2(실전: 대치 오늘 19:00) 선택
+→ 열린 브라우저에서 '아이디로 로그인하기'로 로그인해 강좌 목록(또는 '신청기간이 아닙니다') 화면까지 이동
+→ 검은 창에서 Enter.
+
+신청할 강좌는 같은 폴더의 '강좌목록.txt'에 우선순위대로 적습니다 (없으면 예시 파일을 만들어 줍니다).
+  형식:  과목 | 강좌 이름 일부      예)  국어 | 방동진T 국어 정규 일 13:30
+"""
+
+import os
+import subprocess
+import sys
+import time
+from datetime import datetime, timedelta
+from email.utils import parsedate_to_datetime
+from urllib.request import Request, urlopen
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+class _Tee:
+    """화면 출력 내용을 '시대인재기록.txt'에도 남김 (창이 닫혀도 확인 가능)."""
+    def __init__(self, stream, path):
+        self.stream, self.file = stream, open(path, "a", encoding="utf-8")
+
+    def write(self, text):
+        self.stream.write(text)
+        self.file.write(text)
+        self.file.flush()
+
+    def flush(self):
+        self.stream.flush()
+
+
+sys.stdout = _Tee(sys.stdout, os.path.join(HERE, "시대인재기록.txt"))
+
+try:
+    from playwright.sync_api import sync_playwright
+except ImportError:
+    print("처음 실행이라 필요한 프로그램을 설치합니다. 5~10분 정도 기다려 주세요. 창을 닫지 마세요!\n")
+    subprocess.check_call([sys.executable, "-m", "pip", "install", "playwright"])
+    subprocess.check_call([sys.executable, "-m", "playwright", "install", "chromium"])
+    print("\n설치 완료!\n")
+    from playwright.sync_api import sync_playwright
+
+# ───────────────────────── 설정 ─────────────────────────
+MODES = {
+    "1": dict(name="예행연습 - 목동 (실제 신청 안 함: 확인창에서 '아니오')",
+              url="https://myclass.sdij.com/recruitment?recruitmentSerialNo=185&instituteName=sdij",
+              open_at=None, dry_run=True, keepalive=20),
+    "2": dict(name="실전 - 대치 2027 예비고3 겨울방학 수강신청 (오늘 19:00)",
+              url="https://myclass.sdij.com/recruitment?recruitmentSerialNo=180&instituteName=sdij",
+              open_at="2026-11-28 19:00:00", dry_run=False, keepalive=240),
+}
+REHEARSAL_TARGETS = [  # 목동 화면에서 확인된 강좌 (연습용, 실제 신청 안 함)
+    ("국어", "방동진T 국어 정규 일 13:30"),            # '신청하기' 경로 연습
+    ("국어", "강지연T 국어 서바이벌 프리미엄 팀"),     # '마감 대기등록' 경로 연습
+    ("수학", "이런강좌는없음T 연습용"),                # 과목 탭 전환 + 못 찾는 경우 연습
+]
+TARGET_FILE = os.path.join(HERE, "강좌목록.txt")
+TARGET_EXAMPLE = """# 신청할 강좌를 우선순위 순서대로 한 줄에 하나씩 적으세요.
+# 형식:  과목 | 강좌 이름 일부
+#  - 과목: 화면 위쪽 과목 버튼 이름 그대로 (국어, 영어, 수학, 과학, 사회, 한국사, 수리논술, 인문논술)
+#  - 강좌 이름 일부: 강좌 제목에 들어 있는 글자 그대로. 같은 선생님 강좌가 여러 개면 요일·시간까지 적으세요.
+#  - 줄 맨 앞에 # 이 있으면 무시합니다.
+# 예)
+# 국어 | 방동진T 국어 정규 일 13:30
+# 수학 | 홍길동T 수학 정규 토 09:00
+"""
+APPLY_TEXTS = ("신청하기", "마감 대기등록")
+DONE_TEXTS = ("신청완료", "대기접수완료")
+LIST_TEXTS = APPLY_TEXTS + DONE_TEXTS + ("접수마감",)
+
+
+# ───────────────────────── 시간 ─────────────────────────
+def server_offset(url, samples=40):
+    """사이트 서버 시계 - 내 PC 시계 (초). Date 헤더의 '초가 바뀌는 순간'을 잡아 정밀하게 추정."""
+    def server_second():
+        t0 = time.time()
+        with urlopen(Request(url, method="HEAD"), timeout=5) as r:
+            date = r.headers["Date"]
+        t1 = time.time()
+        return parsedate_to_datetime(date).timestamp(), (t0 + t1) / 2
+
+    try:
+        prev, _ = server_second()
+        for _ in range(samples):
+            srv, local = server_second()
+            if srv != prev:
+                return srv - local
+            prev = srv
+            time.sleep(0.05)
+        return srv - local + 0.5
+    except Exception as e:
+        print(f"[경고] 서버 시간 확인 실패({e}). 내 PC 시계를 그대로 사용합니다.")
+        return 0.0
+
+
+def wait_until(target_ts, offset):
+    while True:
+        remain = target_ts - (time.time() + offset)
+        if remain <= 0:
+            return
+        time.sleep(remain - 0.9 if remain > 1 else 0.001)
+
+
+# ───────────────────────── 강좌 목록 ─────────────────────────
+def load_targets():
+    if not os.path.exists(TARGET_FILE):
+        with open(TARGET_FILE, "w", encoding="utf-8") as f:
+            f.write(TARGET_EXAMPLE)
+    targets = []
+    with open(TARGET_FILE, encoding="utf-8-sig") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if "|" not in line:
+                print(f"[경고] 형식이 틀린 줄은 건너뜁니다 ('|' 없음): {line}")
+                continue
+            subject, name = (x.strip() for x in line.split("|", 1))
+            if subject and name:
+                targets.append((subject, name))
+    return targets
+
+
+# ───────────────────────── 메인 ─────────────────────────
+def main():
+    print("==========================================")
+    print("  시대인재 수강신청 도우미")
+    print("==========================================")
+    for k, m in MODES.items():
+        print(f"  {k}. {m['name']}")
+    while True:
+        pick = input("\n번호 입력 후 Enter : ").strip()
+        if pick in MODES:
+            break
+        print("1 또는 2만 입력해 주세요.")
+    mode = MODES[pick]
+    dry = mode["dry_run"]
+
+    targets = REHEARSAL_TARGETS if dry else load_targets()
+    if not targets:
+        print(f"\n'강좌목록.txt'에 신청할 강좌가 없습니다. 파일을 열어 예시처럼 적은 뒤 다시 실행하세요.\n  → {TARGET_FILE}")
+        return
+    print(f"\n===== 실행 {datetime.now():%Y-%m-%d %H:%M:%S} / {mode['name']} =====")
+    print("신청 순서:")
+    for i, (sub, name) in enumerate(targets, 1):
+        print(f"  {i}순위  [{sub}] {name}")
+
+    with sync_playwright() as pw:
+        ctx = pw.chromium.launch_persistent_context(os.path.join(HERE, "sdij_profile"),
+                                                    headless=False, no_viewport=True)
+        page = ctx.pages[0] if ctx.pages else ctx.new_page()
+
+        alerts = []
+
+        def on_dialog(d):
+            alerts.append(d.message)
+            print(f"\n[팝업] {d.message}")
+            try:
+                d.accept()
+            except Exception:
+                pass
+        page.on("dialog", on_dialog)
+        page.goto(mode["url"])
+
+        # ── 화면 상태 판단 ──
+        def visible_text(t, exact=True):
+            try:
+                loc = page.get_by_text(t, exact=exact)
+                return any(loc.nth(i).is_visible() for i in range(min(loc.count(), 5)))
+            except Exception:
+                return False
+
+        def login_state():
+            if visible_text("아이디로 로그인하기") or visible_text("인증번호 받기"):
+                return False
+            if visible_text("나의 신청 현황", exact=False) or visible_text("신청기간이 아닙니다.", exact=False):
+                return True
+            return None
+
+        def list_ready():
+            for t in LIST_TEXTS:
+                try:
+                    if page.get_by_role("button", name=t, exact=True).count() > 0:
+                        return True
+                except Exception:
+                    pass
+            return False
+
+        def warn_logged_out():
+            for _ in range(3):
+                print("\a")
+            print("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!")
+            print("!!  로그인이 풀렸습니다! 브라우저에서 '아이디로 로그인하기'로  !!")
+            print("!!  다시 로그인해서 강좌 화면까지 들어가 주세요               !!")
+            print("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!")
+
+        print("\n브라우저에서 '아이디로 로그인하기'로 로그인하고,")
+        print("강좌 목록 또는 '신청기간이 아닙니다' 화면이 보이면 이 창에서 Enter를 누르세요.")
+        while True:
+            input("\n준비되면 Enter... ")
+            if login_state() is False:
+                print("[확인] 아직 로그인 화면이 보입니다. 로그인해서 강좌 화면까지 들어간 뒤 다시 Enter를 누르세요.")
+                continue
+            break
+
+        offset = server_offset("https://myclass.sdij.com/")
+        print(f"서버 시계 차이: {offset:+.3f}초 (서버가 {'빠름' if offset > 0 else '느림'})")
+
+        if mode["open_at"]:
+            target_ts = datetime.strptime(mode["open_at"], "%Y-%m-%d %H:%M:%S").timestamp()
+        else:  # 예행연습: 30초 뒤를 '오픈 시각'으로 가정
+            target_ts = time.time() + offset + 30
+        print(f"오픈 시각(서버 기준): {datetime.fromtimestamp(target_ts):%H:%M:%S}  → 대기 시작")
+
+        # ── 기다리는 동안 로그인 유지 (새로고침) ──
+        while True:
+            remain = target_ts - (time.time() + offset)
+            if remain <= 60 and not dry:
+                break
+            if dry and remain <= 10:
+                break
+            time.sleep(max(1.0, min(mode["keepalive"], remain - (10 if dry else 60))))
+            try:
+                page.reload(wait_until="domcontentloaded")
+                page.wait_for_timeout(2500)
+            except Exception as e:
+                print(f"  (로그인 유지 새로고침 실패: {str(e).splitlines()[0][:60]})")
+                continue
+            st = login_state()
+            left = target_ts - (time.time() + offset)
+            if st is False:
+                warn_logged_out()
+            elif st is True:
+                print(f"  로그인 유지 확인 ✓ (남은 시간 {left / 60:.1f}분)")
+            else:
+                print(f"  새로고침 완료 (남은 시간 {left / 60:.1f}분) - 브라우저에 로그인돼 있는지 눈으로 확인하세요")
+
+        wait_until(target_ts, offset)
+        t0 = time.time()
+
+        # ── 오픈: 강좌 목록이 뜰 때까지 새로고침 ──
+        ready = False
+        for attempt in range(1, 41):
+            try:
+                page.reload(wait_until="domcontentloaded")
+            except Exception as e:
+                print(f"  [{attempt}] 새로고침 문제({str(e).splitlines()[0][:60]}) → 다시")
+                time.sleep(0.3)
+                continue
+            deadline = time.time() + 6
+            while time.time() < deadline:
+                if list_ready():
+                    ready = True
+                    break
+                if visible_text("신청기간이 아닙니다.", exact=False):
+                    break
+                if login_state() is False:
+                    break
+                page.wait_for_timeout(100)
+            if ready:
+                print(f"  강좌 목록 열림! ({attempt}번째 새로고침, {time.time() - t0:.2f}초)")
+                break
+            if login_state() is False:
+                warn_logged_out()
+                print("  로그인 후 강좌 화면으로 돌아오면 자동으로 이어서 진행합니다...")
+                for _ in range(600):
+                    page.wait_for_timeout(500)
+                    if login_state() is not False:
+                        break
+                continue
+            print(f"  [{attempt}] 아직 '신청기간이 아닙니다' → 다시 새로고침")
+            time.sleep(0.2)
+        if not ready:
+            print("\n강좌 목록이 열리지 않았습니다. 브라우저에서 직접 신청해 주세요!")
+            input("Enter를 누르면 종료합니다... ")
+            return
+
+        # ── 우선순위대로 신청 ──
+        results = []
+        current_subject = None
+        for subject, name in targets:
+            res = apply_one(page, subject, name, current_subject, dry, alerts)
+            current_subject = subject
+            results.append((subject, name, res))
+            print(f"  → [{subject}] {name} : {res}")
+
+        print("\n================ 결과 요약 ================")
+        for subject, name, res in results:
+            print(f"  [{subject}] {name}\n      {res}")
+        print(f"  (오픈 후 {time.time() - t0:.1f}초)")
+        if dry:
+            print("\n  ※ 예행연습이라 확인창에서 '아니오'를 눌렀습니다. 실제 신청은 되지 않았어요.")
+        else:
+            print("\n  ※ 브라우저의 '나의 신청 현황' 탭에서 최종 확인하세요.")
+        input("\n결과를 확인한 뒤 Enter를 누르면 브라우저가 닫힙니다... ")
+        ctx.close()
+
+
+def apply_one(page, subject, name, current_subject, dry, alerts):
+    """한 강좌 신청. 결과 문장을 돌려준다."""
+    # 1) 과목 탭
+    if subject != current_subject:
+        try:
+            page.get_by_text(subject, exact=True).first.click(timeout=3000)
+            page.wait_for_timeout(300)
+        except Exception:
+            return f"'{subject}' 과목 버튼을 못 찾았습니다 (과목 이름 확인 필요)"
+
+    # 2) 강좌 칸 찾기
+    title = page.locator("p", has_text=name)
+    for _ in range(30):
+        if title.count() > 0:
+            break
+        page.wait_for_timeout(100)
+    n = title.count()
+    if n == 0:
+        return "강좌를 찾지 못했습니다 (강좌 이름 일부를 화면과 똑같이 적었는지 확인)"
+    note = f" (주의: '{name}'이 들어간 강좌가 {n}개라 맨 위 것을 골랐어요)" if n > 1 else ""
+    btn = title.first.locator(
+        "xpath=ancestor::div[contains(concat(' ', normalize-space(@class), ' '), ' py-6 ')][1]//button").first
+
+    for attempt in range(3):
+        try:
+            label = btn.inner_text(timeout=3000).strip()
+        except Exception:
+            return "신청 버튼을 찾지 못했습니다" + note
+        if label in DONE_TEXTS:
+            return f"이미 '{label}' 상태입니다" + note
+        if label not in APPLY_TEXTS:
+            return f"'{label}' 상태라 신청할 수 없습니다" + note
+        kind = "대기 신청" if label == "마감 대기등록" else "신청"
+
+        # 3) 버튼 → 확인창(네/아니오)
+        btn.click(timeout=3000)
+        yes = page.get_by_role("button", name="네", exact=True)
+        no = page.get_by_role("button", name="아니오", exact=True)
+        try:
+            yes.wait_for(state="visible", timeout=4000)
+        except Exception:
+            return f"'{label}'을 눌렀지만 확인창이 안 떴습니다 (브라우저 확인)" + note
+        if dry:
+            no.click(timeout=3000)
+            return f"[연습 OK] '{label}' → 확인창 '네/아니오' 정상 → '아니오' 누름 (실제 {kind} 안 함)" + note
+
+        alerts.clear()
+        yes.click(timeout=3000)
+
+        # 4) 결과: 안내창('확인') 또는 브라우저 알림
+        ok_btn = page.get_by_role("button", name="확인", exact=True)
+        msg = None
+        for _ in range(100):  # 최대 10초
+            if alerts:
+                msg = alerts[-1]
+                break
+            try:
+                if ok_btn.count() > 0 and ok_btn.last.is_visible():
+                    try:
+                        msg = ok_btn.last.locator("xpath=ancestor::div[.//p][1]").inner_text(timeout=1000)
+                    except Exception:
+                        msg = "(안내 문구 읽기 실패)"
+                    ok_btn.last.click(timeout=2000)
+                    break
+            except Exception:
+                pass
+            page.wait_for_timeout(100)
+        msg = " ".join((msg or "결과 안내가 안 보였습니다").split())
+        if msg.endswith(" 확인"):
+            msg = msg[:-3]
+        if "실패" in msg and "다시 시도" in msg and attempt < 2:
+            print(f"    {msg} → 다시 시도")
+            page.wait_for_timeout(300)
+            continue
+        return f"{kind} 시도 → {msg}" + note
+    return "3번 시도했지만 실패했습니다" + note
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as e:
+        import traceback
+        print(f"\n[오류가 났어요] {e}")
+        traceback.print_exc(file=sys.stdout)
+        print("이 창을 캡처하거나 같은 폴더의 '시대인재기록.txt'를 보여주세요.")
+    input("\nEnter를 누르면 창이 닫힙니다...")
