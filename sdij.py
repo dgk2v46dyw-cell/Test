@@ -58,7 +58,7 @@ MODES = {
               open_at=None, dry_run=True, keepalive=20),
     "2": dict(name="실전 - 대치 2027 예비고3 겨울방학 수강신청 (오늘 19:00)",
               url="https://myclass.sdij.com/recruitment?recruitmentSerialNo=180&instituteName=sdij",
-              open_at="2026-11-28 19:00:00", dry_run=False, keepalive=240),
+              open_at="2026-11-28 19:00:00", dry_run=False, keepalive=30),
 }
 REHEARSAL_TARGETS = [  # 목동 화면에서 확인된 강좌 (연습용, 실제 신청 안 함) : (실패시?, 과목, 핵심 단어)
     (False, "국어", "강지연T 서바이벌 토 9:00"),        # '마감 대기등록' 경로 연습 → 신청 완료 아님
