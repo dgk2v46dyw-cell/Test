@@ -10,6 +10,7 @@
 """
 
 import os
+import re
 import subprocess
 import sys
 import time
@@ -61,13 +62,13 @@ REHEARSAL_TARGETS = [  # 목동 화면에서 확인된 강좌 (연습용, 실제
 ]
 TARGET_FILE = os.path.join(HERE, "강좌목록.txt")
 TARGET_EXAMPLE = """# 신청할 강좌를 우선순위 순서대로 한 줄에 하나씩 적으세요.
-# 형식:  과목 | 강좌 이름 일부
-#  - 과목: 화면 위쪽 과목 버튼 이름 그대로 (국어, 영어, 수학, 과학, 사회, 한국사, 수리논술, 인문논술)
-#  - 강좌 이름 일부: 강좌 제목에 들어 있는 글자 그대로. 같은 선생님 강좌가 여러 개면 요일·시간까지 적으세요.
+# 형식:  과목 | 핵심 단어들 (띄어쓰기로 구분)
+#  - 과목: 화면 위쪽 과목 버튼 이름 (국어, 영어, 수학, 과학, 사회, 한국사, 수리논술, 인문논술)
+#          거기서 못 찾으면 다른 과목 탭도 자동으로 찾아봅니다.
+#  - 핵심 단어: 강좌 칸(제목+태그)에 모두 들어 있어야 하는 단어들. 선생님 이름 + 종류 + 시작 시간 추천.
+#  - 시간은 13:30 처럼 24시간 형식으로. 요일을 바로 앞에 쓰면 함께 맞춰 봅니다 (예: 일 13:30)
+#    (9:00 은 19:00 과 헷갈리지 않게 처리됩니다)
 #  - 줄 맨 앞에 # 이 있으면 무시합니다.
-# 예)
-# 국어 | 방동진T 국어 정규 일 13:30
-# 수학 | 홍길동T 수학 정규 토 09:00
 """
 APPLY_TEXTS = ("신청하기", "마감 대기등록")
 
@@ -341,28 +342,91 @@ def main():
         ctx.close()
 
 
+SUBJECT_TABS = ("국어", "영어", "수학", "과학", "사회", "한국사", "수리논술", "인문논술")
+
+
+def _click_subject(page, subject):
+    """과목 탭을 누르고 목록이 그려질 때까지 기다림. 성공하면 True."""
+    try:
+        page.get_by_text(subject, exact=True).first.click(timeout=10000)
+    except Exception:
+        return False
+    for _ in range(150):  # 최대 15초 (서버가 느릴 때 대비)
+        page.wait_for_timeout(100)
+        try:
+            if page.locator("div.py-6 button").count() > 0:
+                break
+            if page.get_by_text("해당 조건의 강좌가 없습니다", exact=False).count() > 0:
+                break
+        except Exception:
+            pass
+    page.wait_for_timeout(150)
+    return True
+
+
+def _find_cards(page, keywords):
+    """핵심 단어가 모두 들어 있는 강좌 칸(버튼이 딱 1개인 칸)들."""
+    cards = page.locator("div.py-6")
+    # '일 13:30'처럼 요일 바로 뒤에 시간이 오면 '일요일 13:30'으로 묶어서 찾음 (토 13:30과 구분)
+    merged, i = [], 0
+    while i < len(keywords):
+        kw = keywords[i]
+        nxt = keywords[i + 1] if i + 1 < len(keywords) else ""
+        if kw in ("월", "화", "수", "목", "금", "토", "일") and re.fullmatch(r"\d{1,2}:\d{2}", nxt):
+            merged.append((kw, nxt))
+            i += 2
+        else:
+            merged.append((None, kw))
+            i += 1
+    for day, kw in merged:
+        m = re.fullmatch(r"(\d{1,2}):(\d{2})", kw)
+        if m:  # 시간: '9:00'이 '19:00'에 걸리지 않게, 앞에 숫자가 없을 때만 (09:00 / 9:00 둘 다 인정)
+            t = rf"(?<!\d)0?{int(m.group(1))}:{m.group(2)}"
+            cards = cards.filter(has_text=re.compile(rf"{day}\s*{t}" if day else t))
+        else:
+            cards = cards.filter(has_text=kw)
+    found = []
+    try:
+        for i in range(min(cards.count(), 20)):
+            c = cards.nth(i)
+            if c.locator("button").count() == 1:
+                found.append(c)
+    except Exception:
+        pass
+    return found
+
+
 def apply_one(page, subject, name, current_subject, dry, alerts):
     """한 강좌 신청. 결과 문장을 돌려준다."""
-    # 1) 과목 탭
-    if subject != current_subject:
-        try:
-            page.get_by_text(subject, exact=True).first.click(timeout=10000)
-            page.wait_for_timeout(300)
-        except Exception:
-            return f"'{subject}' 과목 버튼을 못 찾았습니다 (과목 이름 확인 필요)"
+    keywords = name.split()
 
-    # 2) 강좌 칸 찾기
-    title = page.locator("p", has_text=name)
-    for _ in range(150):  # 최대 15초 (서버가 느릴 때 대비)
-        if title.count() > 0:
+    # 1) 적어 둔 과목 탭에서 찾고, 없으면 다른 과목 탭도 찾아봄
+    order = [subject] + [t for t in SUBJECT_TABS if t != subject]
+    found, where = [], None
+    for tab in order:
+        if not _click_subject(page, tab):
+            if tab == subject:
+                print(f"    ('{subject}' 과목 버튼을 못 찾아 다른 과목에서 찾습니다)")
+            continue
+        found = _find_cards(page, keywords)
+        if found:
+            where = tab
             break
-        page.wait_for_timeout(100)
-    n = title.count()
-    if n == 0:
-        return "강좌를 찾지 못했습니다 (강좌 이름 일부를 화면과 똑같이 적었는지 확인)"
-    note = f" (주의: '{name}'이 들어간 강좌가 {n}개라 맨 위 것을 골랐어요)" if n > 1 else ""
-    btn = title.first.locator(
-        "xpath=ancestor::div[contains(concat(' ', normalize-space(@class), ' '), ' py-6 ')][1]//button").first
+        if tab == subject:
+            print(f"    ('{subject}'에서 못 찾음 → 다른 과목 탭에서 찾는 중...)")
+    if not found:
+        return f"강좌를 찾지 못했습니다 (핵심 단어: {' / '.join(keywords)})"
+    n = len(found)
+    note = f" ['{where}' 탭에서 찾음]" if where != subject else ""
+    if n > 1:
+        note += f" (주의: 조건에 맞는 강좌가 {n}개라 맨 위 것을 골랐어요)"
+    card = found[0]
+    try:
+        title_txt = " ".join(card.inner_text(timeout=3000).split())
+        print(f"    찾은 강좌: {title_txt[:80]}")
+    except Exception:
+        pass
+    btn = card.locator("button").first
 
     for attempt in range(3):
         try:
