@@ -351,11 +351,11 @@ def main():
         # ── 기다리는 동안 로그인 유지 (새로고침) ──
         while True:
             remain = target_ts - (time.time() + offset)
-            if remain <= 60 and not dry:
+            if remain <= 90 and not dry:  # 마지막 로그인 유지 새로고침은 정각 90초 전까지
                 break
             if dry and remain <= 10:
                 break
-            time.sleep(max(1.0, min(mode["keepalive"], remain - (10 if dry else 60))))
+            time.sleep(max(1.0, min(mode["keepalive"], remain - (10 if dry else 90))))
             try:
                 page.reload(wait_until="domcontentloaded")
                 page.wait_for_timeout(2500)
@@ -375,65 +375,45 @@ def main():
         t0 = time.time()
 
         # ── 오픈 ──
-        # 1) 새로고침 없이 먼저: 강좌 버튼이 이미 화면에 있으면(정각에 버튼이 바뀌는 방식) 그대로 진행
+        # 원칙: 흰 화면·로딩 중에는 절대 새로고침하지 않고 기다린다.
+        #       새로고침은 화면이 다 그려졌는데 '신청기간이 아닙니다'(코드상 저절로 안 바뀜)일 때만.
         ready = list_ready()
         if ready:
             print("  강좌 버튼이 이미 화면에 있음 → 새로고침 없이 바로 신청 진행")
-        else:
-            # 화면이 저절로 바뀌는지 1초만 지켜봄 (코드상 '신청기간이 아닙니다'는 저절로 안 바뀜)
-            for _ in range(10):
-                page.wait_for_timeout(100)
-                if list_ready():
-                    ready = True
-                    print(f"  화면이 저절로 바뀜 → 새로고침 없이 진행 ({time.time() - t0:.2f}초)")
-                    break
-            if not ready:
-                print("  화면에 강좌 목록이 없음('신청기간이 아닙니다') → 새로고침해서 목록을 불러옵니다")
-
-        # 2) 그래도 목록이 없을 때만 새로고침
-        for attempt in range(1, 41):
-            if ready:
+        empty_reloads = 0
+        last_note = 0.0
+        while not ready:
+            if list_ready():
+                ready = True
+                print(f"  강좌 목록 열림! ({time.time() - t0:.2f}초, 새로고침 {empty_reloads}번)")
                 break
-            try:
+            now = time.time()
+            if visible_text("신청기간이 아닙니다.", exact=False) and now - t0 > 1.0:
+                if empty_reloads >= 10:
+                    print("\n'신청기간이 아닙니다'가 계속 나옵니다. 브라우저에서 직접 확인해 주세요! (브라우저는 그대로 둡니다)")
+                    return
+                empty_reloads += 1
+                print(f"  [{empty_reloads}] 화면에 '신청기간이 아닙니다'만 있음 → 새로고침 1번")
                 pace("reload")
-                page.reload(wait_until="domcontentloaded", timeout=60000)
-            except Exception as e:
-                print(f"  [{attempt}] 새로고침 문제({str(e).splitlines()[0][:60]}) → 다시")
-                time.sleep(0.3)
+                try:
+                    page.reload(wait_until="commit", timeout=60000)  # 요청만 보내고, 로딩은 아래에서 기다림
+                except Exception as e:
+                    print(f"      (새로고침 응답 지연: {str(e).splitlines()[0][:60]}) → 다시 누르지 않고 기다림")
+                page.wait_for_timeout(500)
                 continue
-            # 서버가 느려도 응답이 올 때까지 기다림 (성급한 새로고침은 줄을 다시 서는 것과 같음)
-            deadline = time.time() + 40
-            slow_note = False
-            while time.time() < deadline:
-                if list_ready():
-                    ready = True
-                    break
-                if visible_text("신청기간이 아닙니다.", exact=False):
-                    break
-                if login_state() is False:
-                    break
-                if visible_text("오류가 발생했습니다", exact=False) or visible_text("다시 시도", exact=True):
-                    break
-                if not slow_note and time.time() > deadline - 35:
-                    print("  서버 응답이 느립니다. 새로고침하지 않고 계속 기다리는 중... (브라우저 건드리지 마세요)")
-                    slow_note = True
-                page.wait_for_timeout(100)
-            if ready:
-                print(f"  강좌 목록 열림! ({attempt}번째 새로고침, {time.time() - t0:.2f}초)")
-                break
             if login_state() is False:
                 warn_logged_out()
                 print("  로그인 후 강좌 화면으로 돌아오면 자동으로 이어서 진행합니다...")
-                for _ in range(600):
+                for _ in range(1200):
                     page.wait_for_timeout(500)
                     if login_state() is not False:
                         break
                 continue
-            print(f"  [{attempt}] 아직 목록이 안 열림 → 다시 새로고침")
-            time.sleep(0.2)
-        if not ready:
-            print("\n강좌 목록이 열리지 않았습니다. 브라우저에서 직접 신청해 주세요! (브라우저는 그대로 둡니다)")
-            return
+            if now - last_note > 10:
+                print(f"  흰 화면/로딩 중 ({now - t0:.0f}초) → 새로고침하지 않고 기다리는 중... "
+                      "(브라우저 건드리지 마세요. 멈추려면 ESC)")
+                last_note = now
+            page.wait_for_timeout(100)
 
         # ── 우선순위대로 신청 ──
         results = []
@@ -469,7 +449,7 @@ SUBJECT_TABS = ("국어", "영어", "수학", "과학", "사회", "한국사", "
 def _click_subject(page, subject):
     """과목 탭을 누르고 목록이 그려질 때까지 기다림. 성공하면 True."""
     try:
-        page.get_by_text(subject, exact=True).first.click(timeout=10000)
+        page.get_by_text(subject, exact=True).first.click(timeout=60000)  # 화면이 느려도 기다림
     except Exception:
         return False
     for _ in range(150):  # 최대 15초 (서버가 느릴 때 대비)
@@ -608,7 +588,7 @@ def apply_one(page, subject, name, dry, alerts):
         # 4) 결과: 안내창('확인') 또는 브라우저 알림
         ok_btn = page.get_by_role("button", name="확인", exact=True)
         msg = None
-        for _ in range(600):  # 최대 60초 (서버가 느려도 기다림. 이 사이에 다시 누르지 않음)
+        for _ in range(3000):  # 최대 5분 (흰 화면이어도 새로고침·재클릭 없이 결과를 기다림)
             if alerts:
                 msg = alerts[-1]
                 break
