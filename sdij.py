@@ -567,7 +567,8 @@ def apply_one(page, subject, name, dry, alerts):
         pass
     btn = card.locator("button").first
 
-    for attempt in range(3):
+    NOT_YET = ("기간", "아직", "시작 전", "오픈 전", "예정")  # 정각 직전(몇십 ms)에 눌렀을 때 서버가 할 법한 답
+    for attempt in range(6):
         try:
             label = btn.inner_text(timeout=10000).strip()
         except Exception:
@@ -625,6 +626,10 @@ def apply_one(page, subject, name, dry, alerts):
         msg = " ".join((msg or "결과 안내가 안 보였습니다").split())
         if msg.endswith(" 확인"):
             msg = msg[:-3]
+        not_yet = any(w in msg for w in NOT_YET) and "마감" not in msg
+        if not_yet and attempt < 5:
+            print(f"    서버 답: '{msg}' → 아직 시작 전으로 보고 0.7초 뒤 다시 누름")
+            continue  # pace('apply')가 직전 요청과 0.7초 간격을 지켜 줌
         if (("실패" in msg and "다시 시도" in msg) or "오류가 발생" in msg) and attempt < 2:
             print(f"    {msg} → 다시 시도")
             page.wait_for_timeout(300)
@@ -654,7 +659,7 @@ def apply_one(page, subject, name, dry, alerts):
             note += " (주의: 결과를 확실히 판단하지 못했어요. '나의 신청 현황'에서 꼭 확인하세요)"
         tag = {"applied": "✅ 신청 완료", "waitlisted": "⏳ 대기 등록", "fail": "❌ 실패"}[status]
         return status, f"{tag} | {kind} 시도 → {msg}" + note
-    return "fail", "3번 시도했지만 실패했습니다" + note
+    return "fail", "여러 번 시도했지만 실패했습니다" + note
 
 
 if __name__ == "__main__":
