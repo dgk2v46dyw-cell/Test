@@ -49,23 +49,38 @@ except ImportError:
     print("\n설치 완료!\n")
     from playwright.sync_api import sync_playwright
 
-EVENT_NAME = "정석준의 생각 SEASON ZERO 광클 이벤트"
-EVENT_URL = "https://www.mimacstudy.com/ex/t1111/2026/1119_2/665563_indexfull.ds"
-EVENT_DAY = 24            # 11월 24일 (마지막 날)
-EVENT_TIME = "17:00:00"   # 오후 5시
+EVENT_NAME = "손고운 수능 TRINITY 통합사회 선착순 광클 이벤트 (매일 오후 6시, 250명)"
+EVENT_URL = "https://www.mimacstudy.com/ex/t1103/2026/1130/659742_indexfull.ds"
+EVENT_DATES = [(12, 1), (12, 2), (12, 3)]   # 남은 이벤트 날짜 (11/30은 마감)
+EVENT_TIME = "18:00:00"                      # 오후 6시
 
 
 def easy_mode_args():
-    """옵션 없이 더블클릭했을 때: 정석준 광클 이벤트 11/24 오후 5시로 바로 설정."""
+    """옵션 없이 더블클릭했을 때: 다음 이벤트 날짜 오후 6시로 설정 (Enter만 누르면 됨)."""
+    now = datetime.now()
+    upcoming = [(m, d) for m, d in EVENT_DATES
+                if datetime.strptime(f"2026-{m:02d}-{d:02d} {EVENT_TIME}", "%Y-%m-%d %H:%M:%S") > now]
+    if not upcoming:
+        print("이벤트가 모두 끝났습니다.")
+        sys.exit(0)
+    m, d = upcoming[0]
     print("==========================================")
     print(f"  {EVENT_NAME}")
-    print(f"  11월 {EVENT_DAY}일 오후 5시 정각 자동 클릭")
     print("==========================================")
+    print(f"신청할 날짜: {m}월 {d}일 오후 6시")
+    ans = input("이 날짜가 맞으면 Enter, 다른 날이면 '일'만 숫자로 입력 (예: 2) : ").strip()
+    if ans.isdigit():
+        pick = [(mm, dd) for mm, dd in EVENT_DATES if dd == int(ans)]
+        if pick:
+            m, d = pick[0]
+        else:
+            print("이벤트 날짜가 아니라서 원래 날짜로 진행합니다.")
+    print(f"\n[{m}월 {d}일 오후 6시] 정각에 새로고침 후 '신청하기'를 1번 누릅니다.")
     print("잠시 후 열리는 브라우저에서 로그인하고,")
-    print("11월 24일 '참여하기' 버튼이 보이면 이 창으로 돌아와 Enter를 누르세요.\n")
+    print(f"{m}월 {d}일 '신청하기' 버튼이 보이면 이 창으로 돌아와 Enter를 누르세요.\n")
     return ["--reload", "--ready", "eventCheck", "--url", EVENT_URL,
-            "--selector", f"li:has-text('11월 {EVENT_DAY}일') button.btn_enter",
-            "--time", f"2026-11-{EVENT_DAY:02d} {EVENT_TIME}"]
+            "--selector", f"li:has-text('{m}월 {d}일') button.btn_enter",
+            "--time", f"2026-{m:02d}-{d:02d} {EVENT_TIME}"]
 
 
 def server_offset(url: str, samples: int = 40) -> float:
