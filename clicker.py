@@ -83,6 +83,19 @@ def easy_mode_args():
             "--time", f"2026-{m:02d}-{d:02d} {EVENT_TIME}"]
 
 
+def find_whale():
+    """설치된 네이버 웨일 실행 파일 위치 (없으면 None)."""
+    cands = [r"%ProgramFiles%\Naver\Naver Whale\Application\whale.exe",
+             r"%ProgramFiles(x86)%\Naver\Naver Whale\Application\whale.exe",
+             r"%LOCALAPPDATA%\Naver\Naver Whale\Application\whale.exe",
+             "/Applications/Whale.app/Contents/MacOS/Whale"]
+    for c in cands:
+        path = os.path.expandvars(c)
+        if os.path.isfile(path):
+            return path
+    return None
+
+
 def server_offset(url: str, samples: int = 40) -> float:
     """사이트 서버 시계 - 내 PC 시계 (초). 서버 Date 헤더의 '초가 바뀌는 순간'을 잡아 1초보다 정밀하게 추정."""
     def server_second():
@@ -128,7 +141,9 @@ def main():
     p.add_argument("--time", required=True, help='클릭 시각 "YYYY-MM-DD HH:MM:SS[.fff]" (한국시간 등 PC 기준 현지시각)')
     p.add_argument("--early-ms", type=int, default=0, help="네트워크 지연을 고려해 몇 ms 먼저 누를지 (기본 0)")
     p.add_argument("--reload", action="store_true", help="클릭 직전 페이지 새로고침 (버튼이 정각에 생기는 사이트용)")
-    p.add_argument("--profile", default=os.path.join(HERE, "browser_profile"), help="로그인 상태를 저장할 폴더")
+    p.add_argument("--profile", default=None, help="로그인 상태를 저장할 폴더")
+    p.add_argument("--browser", default="whale", choices=["whale", "chromium"],
+                   help="whale(기본, 설치돼 있으면 네이버 웨일) / chromium")
     p.add_argument("--ready", default="", help='--reload와 함께: 버튼 onclick에 이 글자가 있어야 오픈된 것으로 판단 (예: eventCheck)')
     p.add_argument("--max-reload", type=int, default=30, help="--ready가 안 보일 때 최대 새로고침 횟수 (기본 30)")
     p.add_argument("--keepalive", type=float, default=240, help="기다리는 동안 몇 초마다 새로고침해 로그인 유지 (기본 240초, 0이면 끔)")
@@ -143,9 +158,25 @@ def main():
         if args.mobile:
             opts = dict(pw.devices["iPhone 13"])
             opts.pop("default_browser_type", None)
-            ctx = pw.chromium.launch_persistent_context(args.profile, headless=False, **opts)
         else:
-            ctx = pw.chromium.launch_persistent_context(args.profile, headless=False, no_viewport=True)
+            opts = dict(no_viewport=True)
+
+        ctx = None
+        whale = find_whale() if args.browser == "whale" else None
+        if whale:
+            try:
+                # 평소 쓰는 웨일과 별개인 '프로그램 전용' 웨일 창 (로그인은 이 창에 따로 저장됨)
+                ctx = pw.chromium.launch_persistent_context(
+                    args.profile or os.path.join(HERE, "whale_profile"),
+                    executable_path=whale, headless=False, **opts)
+                print("네이버 웨일로 열었습니다. (평소 웨일과 별개인 프로그램 전용 창)")
+            except Exception as e:
+                print(f"[안내] 웨일로 열지 못해 기본 브라우저로 엽니다. ({str(e).splitlines()[0][:80]})")
+        elif args.browser == "whale":
+            print("[안내] 웨일이 설치된 위치를 찾지 못해 기본 브라우저로 엽니다.")
+        if ctx is None:
+            ctx = pw.chromium.launch_persistent_context(
+                args.profile or os.path.join(HERE, "browser_profile"), headless=False, **opts)
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
 
         # 이벤트 페이지의 "신청하시겠습니까?" 확인창은 '확인'으로 넘기고, 결과 알림창 문구는 화면에 출력
