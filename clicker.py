@@ -16,12 +16,13 @@
 
 import argparse
 import os
+import socket
 import subprocess
 import sys
 import time
 from datetime import datetime
 from email.utils import parsedate_to_datetime
-from urllib.request import Request, urlopen
+from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -96,6 +97,42 @@ def find_whale():
     return None
 
 
+def launch_whale_cdp(pw, whale, profile):
+    """웨일을 프로그램과 따로 띄운 뒤 연결 (웨일이 직접 조종 방식을 거부할 때도 동작)."""
+    no_proxy = build_opener(ProxyHandler({}))
+
+    def alive(port):
+        try:
+            with no_proxy.open(f"http://127.0.0.1:{port}/json/version", timeout=1) as r:
+                return r.status == 200
+        except Exception:
+            return False
+
+    with socket.socket() as sck:
+        sck.bind(("127.0.0.1", 0))
+        port = sck.getsockname()[1]
+    args = [whale, f"--user-data-dir={profile}", f"--remote-debugging-port={port}",
+            "--no-first-run", "--no-default-browser-check", "--start-maximized", "about:blank"]
+    kw = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if os.name == "nt":
+        kw["creationflags"] = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        kw["start_new_session"] = True
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            args.insert(1, "--no-sandbox")
+        if os.environ.get("CLICKER_HEADLESS"):
+            args.insert(1, "--headless=new")
+    subprocess.Popen(args, **kw)
+    for _ in range(300):
+        if alive(port):
+            break
+        time.sleep(0.1)
+    else:
+        raise RuntimeError("웨일이 연결을 받지 않았습니다 (이 프로그램이 띄운 웨일 창이 이미 열려 있으면 닫고 다시 실행)")
+    browser = pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
+    return browser.contexts[0] if browser.contexts else browser.new_context()
+
+
 def server_offset(url: str, samples: int = 40) -> float:
     """사이트 서버 시계 - 내 PC 시계 (초). 서버 Date 헤더의 '초가 바뀌는 순간'을 잡아 1초보다 정밀하게 추정."""
     def server_second():
@@ -166,12 +203,10 @@ def main():
         if whale:
             try:
                 # 평소 쓰는 웨일과 별개인 '프로그램 전용' 웨일 창 (로그인은 이 창에 따로 저장됨)
-                ctx = pw.chromium.launch_persistent_context(
-                    args.profile or os.path.join(HERE, "whale_profile"),
-                    executable_path=whale, headless=False, **opts)
+                ctx = launch_whale_cdp(pw, whale, args.profile or os.path.join(HERE, "whale_profile2"))
                 print("네이버 웨일로 열었습니다. (평소 웨일과 별개인 프로그램 전용 창)")
             except Exception as e:
-                print(f"[안내] 웨일로 열지 못해 기본 브라우저로 엽니다. ({str(e).splitlines()[0][:80]})")
+                print(f"[안내] 웨일로 열지 못해 기본 브라우저로 엽니다.\n        이유: {' / '.join(str(e).splitlines()[:3])[:300]}")
         elif args.browser == "whale":
             print("[안내] 웨일이 설치된 위치를 찾지 못해 기본 브라우저로 엽니다.")
         if ctx is None:
@@ -290,7 +325,10 @@ def main():
         print(f"끝난 시각: 서버 기준 {datetime.fromtimestamp(done).strftime('%H:%M:%S.%f')[:-3]}"
               f" (대기 시작 후 {1000 * (done - fired):.0f}ms)")
         input("결과를 확인한 뒤 Enter를 누르면 브라우저가 닫힙니다... ")
-        ctx.close()
+        try:
+            ctx.close()
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":
