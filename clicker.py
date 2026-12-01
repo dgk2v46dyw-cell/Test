@@ -299,12 +299,19 @@ def main():
         # 정각: 새로고침 → (마감 표시면 중단) → 진짜 신청 버튼이면 클릭 → 서버가 "아직"이라 하면 다시 새로고침/클릭
         RETRY_WORDS = ("참여 가능합니다", "오픈됩니다", "시스템 오류")
         result = "시도 횟수를 모두 썼습니다. 직접 새로고침해서 눌러 주세요."
+        skip_reload = False   # 서버가 '아직'이라고 답했을 때: 새로고침 없이 같은 버튼을 다시 누름
+        last_reload = 0.0
         for attempt in range(1, args.max_reload + 1):
             try:
                 t_req = time.time()
-                if args.reload:
+                if args.reload and not skip_reload:
+                    gap = 0.5 - (time.time() - last_reload)   # 새로고침 사이 최소 0.5초
+                    if gap > 0:
+                        time.sleep(gap)
+                    t_req = last_reload = time.time()
                     # 페이지가 끝까지 다 받아질 때까지 기다리지 않음: 새 페이지가 오기 시작하면 바로 버튼을 찾음
                     page.reload(wait_until="commit", timeout=60000)
+                skip_reload = False
                 onclick, sold_out = "", False
                 for _ in range(600):  # 버튼이 나타날 때까지 최대 30초 (새로고침 다시 안 함)
                     try:
@@ -321,17 +328,17 @@ def main():
                     except Exception:
                         pass
                     time.sleep(0.05)
-                print(f"  [{attempt}] 새로고침 → 버튼 발견 {1000 * (time.time() - t_req):.0f}ms")
+                if args.reload and t_req == last_reload:
+                    print(f"  [{attempt}] 새로고침 → 버튼 발견 {1000 * (time.time() - t_req):.0f}ms")
                 if sold_out:
                     result = "이 날짜는 '선착순 마감' 표시가 떠 있습니다."
                     break
                 if args.ready and args.ready not in onclick:
                     print(f"  [{attempt}] 아직 오픈 전 페이지 → 다시 새로고침")
-                    time.sleep(0.15)
                     continue
                 messages.clear()
                 btn.click(timeout=5_000)
-                for _ in range(30):  # 결과 팝업을 최대 3초 기다림
+                for _ in range(600):  # 결과 팝업을 최대 60초 기다림 (서버가 느려도 다시 누르지 않음)
                     if messages:
                         break
                     page.wait_for_timeout(100)
@@ -339,8 +346,9 @@ def main():
                     result = "로그인이 풀려 있었습니다. 휴대폰/브라우저로 바로 직접 신청하세요!"
                     break
                 if messages and any(w in messages[-1] for w in RETRY_WORDS):
-                    print(f"  [{attempt}] 서버가 아직 준비 전이라고 답함 → 다시 시도")
-                    time.sleep(0.2)
+                    print(f"  [{attempt}] 서버가 아직 준비 전이라고 답함 → 새로고침 없이 0.5초 뒤 다시 누름")
+                    time.sleep(0.5)
+                    skip_reload = True
                     continue
                 result = messages[-1] if messages else "클릭은 했지만 결과 팝업이 안 보였습니다. 브라우저 화면을 확인하세요."
                 break
