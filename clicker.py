@@ -84,21 +84,30 @@ def easy_mode_args():
             "--time", f"2026-{m:02d}-{d:02d} {EVENT_TIME}"]
 
 
-def find_whale():
-    """설치된 네이버 웨일 실행 파일 위치 (없으면 None)."""
-    cands = [r"%ProgramFiles%\Naver\Naver Whale\Application\whale.exe",
-             r"%ProgramFiles(x86)%\Naver\Naver Whale\Application\whale.exe",
-             r"%LOCALAPPDATA%\Naver\Naver Whale\Application\whale.exe",
-             "/Applications/Whale.app/Contents/MacOS/Whale"]
-    for c in cands:
+BROWSER_PATHS = {
+    "chrome": [r"%ProgramFiles%\Google\Chrome\Application\chrome.exe",
+               r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe",
+               r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe",
+               "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"],
+    "whale": [r"%ProgramFiles%\Naver\Naver Whale\Application\whale.exe",
+              r"%ProgramFiles(x86)%\Naver\Naver Whale\Application\whale.exe",
+              r"%LOCALAPPDATA%\Naver\Naver Whale\Application\whale.exe",
+              "/Applications/Whale.app/Contents/MacOS/Whale"],
+}
+BROWSER_NAMES = {"chrome": "크롬", "whale": "네이버 웨일"}
+
+
+def find_browser(kind):
+    """설치된 크롬/웨일 실행 파일 위치 (없으면 None)."""
+    for c in BROWSER_PATHS.get(kind, []):
         path = os.path.expandvars(c)
         if os.path.isfile(path):
             return path
     return None
 
 
-def launch_whale_cdp(pw, whale, profile):
-    """웨일을 프로그램과 따로 띄운 뒤 연결 (웨일이 직접 조종 방식을 거부할 때도 동작)."""
+def launch_cdp(pw, exe, profile):
+    """크롬/웨일을 프로그램과 따로 띄운 뒤 연결 (평소 쓰는 창과 별개인 전용 창)."""
     no_proxy = build_opener(ProxyHandler({}))
 
     def alive(port):
@@ -111,7 +120,7 @@ def launch_whale_cdp(pw, whale, profile):
     with socket.socket() as sck:
         sck.bind(("127.0.0.1", 0))
         port = sck.getsockname()[1]
-    args = [whale, f"--user-data-dir={profile}", f"--remote-debugging-port={port}",
+    args = [exe, f"--user-data-dir={profile}", f"--remote-debugging-port={port}",
             "--no-first-run", "--no-default-browser-check", "--start-maximized", "about:blank"]
     kw = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if os.name == "nt":
@@ -128,7 +137,7 @@ def launch_whale_cdp(pw, whale, profile):
             break
         time.sleep(0.1)
     else:
-        raise RuntimeError("웨일이 연결을 받지 않았습니다 (이 프로그램이 띄운 웨일 창이 이미 열려 있으면 닫고 다시 실행)")
+        raise RuntimeError("브라우저가 연결을 받지 않았습니다 (이 프로그램이 띄운 창이 이미 열려 있으면 닫고 다시 실행)")
     browser = pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
     return browser.contexts[0] if browser.contexts else browser.new_context()
 
@@ -179,8 +188,8 @@ def main():
     p.add_argument("--early-ms", type=int, default=0, help="네트워크 지연을 고려해 몇 ms 먼저 누를지 (기본 0)")
     p.add_argument("--reload", action="store_true", help="클릭 직전 페이지 새로고침 (버튼이 정각에 생기는 사이트용)")
     p.add_argument("--profile", default=None, help="로그인 상태를 저장할 폴더")
-    p.add_argument("--browser", default="whale", choices=["whale", "chromium"],
-                   help="whale(기본, 설치돼 있으면 네이버 웨일) / chromium")
+    p.add_argument("--browser", default="chrome", choices=["chrome", "whale", "chromium"],
+                   help="chrome(기본, 설치돼 있으면 구글 크롬) / whale / chromium")
     p.add_argument("--ready", default="", help='--reload와 함께: 버튼 onclick에 이 글자가 있어야 오픈된 것으로 판단 (예: eventCheck)')
     p.add_argument("--max-reload", type=int, default=30, help="--ready가 안 보일 때 최대 새로고침 횟수 (기본 30)")
     p.add_argument("--keepalive", type=float, default=240, help="기다리는 동안 몇 초마다 새로고침해 로그인 유지 (기본 240초, 0이면 끔)")
@@ -199,16 +208,17 @@ def main():
             opts = dict(no_viewport=True)
 
         ctx = None
-        whale = find_whale() if args.browser == "whale" else None
-        if whale:
+        exe = find_browser(args.browser) if args.browser in BROWSER_PATHS else None
+        bname = BROWSER_NAMES.get(args.browser, "")
+        if exe:
             try:
-                # 평소 쓰는 웨일과 별개인 '프로그램 전용' 웨일 창 (로그인은 이 창에 따로 저장됨)
-                ctx = launch_whale_cdp(pw, whale, args.profile or os.path.join(HERE, "whale_profile2"))
-                print("네이버 웨일로 열었습니다. (평소 웨일과 별개인 프로그램 전용 창)")
+                # 평소 쓰는 크롬/웨일과 별개인 '프로그램 전용' 창 (로그인은 이 창에 따로 저장됨)
+                ctx = launch_cdp(pw, exe, args.profile or os.path.join(HERE, f"{args.browser}_profile_cdp"))
+                print(f"{bname} 전용 창을 열었습니다. (평소 쓰는 {bname} 창과 별개)")
             except Exception as e:
-                print(f"[안내] 웨일로 열지 못해 기본 브라우저로 엽니다.\n        이유: {' / '.join(str(e).splitlines()[:3])[:300]}")
-        elif args.browser == "whale":
-            print("[안내] 웨일이 설치된 위치를 찾지 못해 기본 브라우저로 엽니다.")
+                print(f"[안내] {bname} 창을 열지 못해 기본 브라우저로 엽니다.\n        이유: {' / '.join(str(e).splitlines()[:3])[:300]}")
+        elif bname:
+            print(f"[안내] {bname} 설치 위치를 찾지 못해 기본 브라우저로 엽니다.")
         if ctx is None:
             ctx = pw.chromium.launch_persistent_context(
                 args.profile or os.path.join(HERE, "browser_profile"), headless=False, **opts)
@@ -264,9 +274,9 @@ def main():
         if args.keepalive > 0:
             while True:
                 remain = target_ts - (time.time() + offset)
-                if remain <= 60:
+                if remain <= 180:  # 마지막 로그인 유지 새로고침은 3분 전까지 (그 뒤로는 손대지 않음)
                     break
-                time.sleep(max(1.0, min(args.keepalive, remain - 60)))
+                time.sleep(max(1.0, min(args.keepalive, remain - 180)))
                 try:
                     page.goto(event_url, wait_until="domcontentloaded")
                 except Exception as e:
@@ -291,12 +301,30 @@ def main():
         result = "시도 횟수를 모두 썼습니다. 직접 새로고침해서 눌러 주세요."
         for attempt in range(1, args.max_reload + 1):
             try:
+                t_req = time.time()
                 if args.reload:
-                    page.reload(wait_until="domcontentloaded")
-                if mask.count() > 0:
+                    # 페이지가 끝까지 다 받아질 때까지 기다리지 않음: 새 페이지가 오기 시작하면 바로 버튼을 찾음
+                    page.reload(wait_until="commit", timeout=60000)
+                onclick, sold_out = "", False
+                for _ in range(600):  # 버튼이 나타날 때까지 최대 30초 (새로고침 다시 안 함)
+                    try:
+                        if btn.count() > 0:
+                            onclick = btn.get_attribute("onclick", timeout=1000) or ""
+                            if not args.ready or args.ready in onclick:
+                                break
+                            if mask.count() > 0:
+                                sold_out = True
+                                break
+                            # 버튼은 있는데 아직 오픈 전 버튼 → 이 페이지가 다 받아지면 판단
+                            if page.evaluate("document.readyState") != "loading":
+                                break
+                    except Exception:
+                        pass
+                    time.sleep(0.05)
+                print(f"  [{attempt}] 새로고침 → 버튼 발견 {1000 * (time.time() - t_req):.0f}ms")
+                if sold_out:
                     result = "이 날짜는 '선착순 마감' 표시가 떠 있습니다."
                     break
-                onclick = btn.get_attribute("onclick", timeout=5_000) or ""
                 if args.ready and args.ready not in onclick:
                     print(f"  [{attempt}] 아직 오픈 전 페이지 → 다시 새로고침")
                     time.sleep(0.15)
