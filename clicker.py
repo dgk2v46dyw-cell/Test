@@ -50,9 +50,9 @@ except ImportError:
     print("\n설치 완료!\n")
     from playwright.sync_api import sync_playwright
 
-EVENT_NAME = "손고운 수능 TRINITY 통합사회 선착순 광클 이벤트 (매일 오후 6시, 250명)"
-EVENT_URL = "https://www.mimacstudy.com/ex/t1103/2026/1130/659742_indexfull.ds"
-EVENT_DATES = [(12, 1), (12, 2), (12, 3)]   # 남은 이벤트 날짜 (11/30은 마감)
+EVENT_NAME = "주예지 레디X오픈런 [대수] 교재 선착순 광클 이벤트 (매일 오후 6시, 200권)"
+EVENT_URL = "https://www.mimacstudy.com/ex/t1049/2026/1204/088123_indexfull.ds"
+EVENT_DATES = [(12, 6), (12, 7)]   # 남은 이벤트 날짜 (12/4, 12/5는 마감)
 EVENT_TIME = "18:00:00"                      # 오후 6시
 
 
