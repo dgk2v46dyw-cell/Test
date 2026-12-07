@@ -97,12 +97,37 @@ BROWSER_PATHS = {
 BROWSER_NAMES = {"chrome": "크롬", "whale": "네이버 웨일"}
 
 
+REG_EXE = {"chrome": "chrome.exe", "whale": "whale.exe"}
+
+
+def _from_registry(exe_name):
+    """윈도우에 등록된 설치 위치(App Paths)에서 찾기."""
+    try:
+        import winreg
+    except ImportError:
+        return None
+    key = rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe_name}"
+    for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        for view in (0, getattr(winreg, "KEY_WOW64_32KEY", 0)):
+            try:
+                with winreg.OpenKey(root, key, 0, winreg.KEY_READ | view) as k:
+                    path = winreg.QueryValue(k, None)
+                    path = path.strip('"')
+                    if os.path.isfile(path):
+                        return path
+            except OSError:
+                pass
+    return None
+
+
 def find_browser(kind):
-    """설치된 크롬/웨일 실행 파일 위치 (없으면 None)."""
+    """설치된 크롬/웨일 실행 파일 위치 (없으면 None). 기본 위치 → 윈도우 등록 정보 순서로 찾음."""
     for c in BROWSER_PATHS.get(kind, []):
         path = os.path.expandvars(c)
         if os.path.isfile(path):
             return path
+    if kind in REG_EXE:
+        return _from_registry(REG_EXE[kind])
     return None
 
 
@@ -161,7 +186,38 @@ def server_offset(url: str, samples: int = 40) -> float:
             time.sleep(0.05)
         return srv - local + 0.5  # 경계를 못 잡으면 평균 오차(0.5초) 보정
     except Exception as e:
-        print(f"[경고] 서버 시간 확인 실패({e}). 내 PC 시계를 그대로 사용합니다.")
+        print(f"  (직접 서버 시간 확인 실패: {str(e)[:80]}) → 브라우저를 통해 다시 확인합니다")
+        return None
+
+
+JS_HEAD = """async (u) => {
+  const t0 = Date.now();
+  const r = await fetch(u, {method: 'HEAD', cache: 'no-store', credentials: 'include'});
+  const t1 = Date.now();
+  return [t0, t1, r.headers.get('date')];
+}"""
+
+
+def server_offset_browser(page, samples=40):
+    """브라우저(크롬/웨일)를 통해 서버 시간 확인. 보안 프로그램이 직접 접속을 막아도 동작."""
+    try:
+        url = page.url
+        def server_second():
+            t0, t1, date = page.evaluate(JS_HEAD, url)
+            if not date:
+                raise RuntimeError("서버가 시간 정보를 주지 않음")
+            return parsedate_to_datetime(date).timestamp(), (t0 + t1) / 2000
+        prev_srv, _ = server_second()
+        for _ in range(samples):
+            srv, local = server_second()
+            if srv != prev_srv:
+                return srv - local
+            prev_srv = srv
+            time.sleep(0.05)
+        return srv - local + 0.5
+    except Exception as e:
+        print(f"[경고] 서버 시간 확인 실패({str(e)[:80]}). 내 PC 시계를 그대로 사용합니다.")
+        print("       → 지금 바로 윈도우 시계 우클릭 → 날짜/시간 조정 → '지금 동기화'를 누르세요!")
         return 0.0
 
 
@@ -211,6 +267,7 @@ def main():
         exe = find_browser(args.browser) if args.browser in BROWSER_PATHS else None
         bname = BROWSER_NAMES.get(args.browser, "")
         if exe:
+            print(f"  ({bname} 위치: {exe})")
             try:
                 # 평소 쓰는 크롬/웨일과 별개인 '프로그램 전용' 창 (로그인은 이 창에 따로 저장됨)
                 ctx = launch_cdp(pw, exe, args.profile or os.path.join(HERE, f"{args.browser}_profile_cdp"))
@@ -267,6 +324,8 @@ def main():
         event_url = args.url
 
         offset = server_offset(page.url)
+        if offset is None:
+            offset = server_offset_browser(page)
         print(f"서버 시계 차이: {offset:+.3f}초 (서버가 {'빠름' if offset > 0 else '느림'})")
         print(f"목표 시각: {target}  → 대기 시작")
 
