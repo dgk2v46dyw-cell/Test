@@ -17,7 +17,7 @@ from telegram import Telegram, UserError
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_ROOT = Path.home() / "Downloads" / "텔레그램"
-LAYOUTS = ("type", "month", "flat")
+LAYOUTS = ("type", "topic", "month", "flat")
 BACKEND, DOWNLOADS, THUMBS = web.AppKey("backend"), web.AppKey("downloads"), web.AppKey("thumbs")
 STATE = web.AppKey("state")
 routes = web.RouteTableDef()
@@ -72,10 +72,16 @@ async def chats(request):
     return web.json_response(await request.app[BACKEND].chats())
 
 
+@routes.get("/api/topics")
+async def topics(request):
+    return web.json_response(await request.app[BACKEND].topics(int(request.query["chat"])))
+
+
 @routes.get("/api/files")
 async def files(request):
     q = request.query
-    items, nxt, seen = await request.app[BACKEND].page(int(q["chat"]), int(q.get("before", 0)), 500)
+    items, nxt, seen = await request.app[BACKEND].page(
+        int(q["chat"]), int(q.get("before", 0)), 500, int(q.get("topic", 0)))
     return web.json_response(dict(items=items, next=nxt, seen=seen))
 
 

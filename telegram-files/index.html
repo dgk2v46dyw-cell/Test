@@ -51,7 +51,7 @@ aside footer { border-top: 1px solid var(--line); padding: 8px 14px; display: fl
 main { display: flex; flex-direction: column; min-height: 0; min-width: 0 }
 .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 0 20px }
 .bar.top { padding-top: 14px; padding-bottom: 10px; justify-content: space-between }
-#q { flex: 1 1 180px }
+#q { flex: 1 1 180px } #topic { max-width: 220px }
 #kinds { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 20px }
 #kinds button { padding: 3px 11px; border-radius: 99px }
 #kinds button[aria-pressed=true] { background: var(--soft); border-color: var(--key); font-weight: 600 }
@@ -115,7 +115,8 @@ progress { width: 100%; height: 8px; accent-color: var(--key) }
     </div>
     <div class="bar" id="tools" hidden>
       <input id="q" type="search" placeholder="파일 이름, 글 내용으로 찾기" aria-label="파일 찾기">
-      <select id="group" aria-label="묶어 보기"><option value="kind">종류별로 묶기</option><option value="month">월별로 묶기</option><option value="">묶지 않기</option></select>
+      <select id="topic" aria-label="주제" hidden></select>
+      <select id="group" aria-label="묶어 보기"><option value="topic" id="byTopic" hidden>주제별로 묶기</option><option value="kind">종류별로 묶기</option><option value="month">월별로 묶기</option><option value="">묶지 않기</option></select>
       <select id="sort" aria-label="정렬"><option value="new">최신순</option><option value="old">오래된순</option><option value="name">이름순</option><option value="big">큰 파일순</option></select>
       <label class="bar" style="padding:0"><input type="checkbox" id="dedupe" checked>중복 숨기기</label>
       <button id="view" aria-pressed="false">크게 보기</button>
@@ -125,13 +126,13 @@ progress { width: 100%; height: 8px; accent-color: var(--key) }
   </main>
   <section id="dock" aria-label="다운로드">
     <div class="row">
-      <label class="row"><input type="checkbox" id="all"><span>보이는 파일 모두</span></label>
+      <label class="row"><input type="checkbox" id="all"><span>조건에 맞는 파일 모두</span></label>
       <strong class="num" id="picked">선택한 파일 없음</strong>
       <button class="plain" id="none" hidden>선택 해제</button>
     </div>
     <div class="row">
       <input id="root" aria-label="저장 폴더" title="저장 폴더">
-      <select id="layout" aria-label="폴더 정리 방식"><option value="type">대화방 / 종류별 폴더</option><option value="month">대화방 / 월별 폴더</option><option value="flat">대화방 폴더 하나에</option></select>
+      <select id="layout" aria-label="폴더 정리 방식"><option value="type">대화방 / 종류별 폴더</option><option value="topic">대화방 / 주제 / 종류별 폴더</option><option value="month">대화방 / 월별 폴더</option><option value="flat">대화방 폴더 하나에</option></select>
       <button id="open">폴더 열기</button>
       <button class="main" id="go" disabled>한번에 다운로드</button>
     </div>
@@ -161,8 +162,8 @@ progress { width: 100%; height: 8px; accent-color: var(--key) }
 <script>
 const $ = id => document.getElementById(id);
 const KINDS = {video: '동영상', photo: '사진', doc: '문서', audio: '음악·음성', archive: '압축파일', etc: '기타'};
-const SHOW = 400;
-let chats = [], chat = null, files = [], next = 0, seen = 0, scanning = false, kind = '', shown = SHOW, big = false;
+const SHOW = 100, collator = new Intl.Collator('ko', {numeric: true});
+let chats = [], chat = null, topics = [], topic = 0, scans = new Map(), cur = {files: [], next: 0, seen: 0, end: false}, scanning = false, kind = '', shown = new Map(), big = false;
 let picked = new Set(), visible = [], anchor = null, polling = false, speed = [];
 
 function el(tag, props = {}, ...kids) {
@@ -249,38 +250,57 @@ function drawChats() {
 }
 $('chatQ').oninput = drawChats;
 
-function openChat(c) {
-  chat = c; files = []; next = seen = 0; picked.clear(); kind = ''; anchor = null; shown = SHOW; $('q').value = '';
+const openChat = act(async c => {
+  chat = c; scans = new Map(); topics = []; scanning = false; kind = ''; $('q').value = '';
   $('title').textContent = c.title; $('scan').hidden = $('tools').hidden = $('kinds').hidden = false;
-  drawChats(); draw(); scan(2000);
+  $('topic').hidden = true; useTopic(0); drawChats();
+  $('list').replaceChildren(el('p', {className: 'empty', textContent: '파일을 찾고 있습니다…'}));
+  let found = [];
+  try { found = await api('topics?chat=' + c.id); } catch (e) { toast(e.message); }
+  if (chat !== c) return;
+  topics = found;
+  $('topic').hidden = $('byTopic').hidden = !topics.length;
+  $('topic').replaceChildren(new Option('모든 주제', 0), ...topics.map(t => new Option(t.title, t.id)));
+  if (topics.length) $('group').value = 'topic'; else if ($('group').value === 'topic') $('group').value = 'kind';
+  draw(); scan();
+});
+/* 주제마다 어디까지 훑었는지 따로 기억해, 오갈 때 처음부터 다시 찾지 않는다. */
+function useTopic(id) {
+  scanning = false; topic = id; picked.clear(); anchor = null; shown.clear();
+  scans.has(id) || scans.set(id, {files: [], next: 0, seen: 0, end: false});
+  cur = scans.get(id);
 }
-/* 최근 메시지부터 훑는다. 끝까지 훑는 동안 멈출 수 있다. */
-async function scan(limit) {
-  const mine = chat, token = scanning = {}; let count = 0;
+$('topic').onchange = () => { useTopic(+$('topic').value); drawScan(); draw(); if (!cur.end) scan(); };
+
+/* 최근 메시지부터 끝까지 훑는다. 도중에 멈출 수 있다. */
+async function scan() {
+  const c = chat, s = cur, t = topic, token = scanning = {}; let drawn = 0;
   try {
     do {
       drawScan();
-      const p = await api(`files?chat=${mine.id}&before=${next}`);
+      const p = await api(`files?chat=${c.id}&before=${s.next}&topic=${t}`);
       if (scanning !== token) return;
-      files.push(...p.items); next = p.next; seen += p.seen; count += p.seen; draw();
-    } while (next && count < limit);
+      s.files.push(...p.items); s.next = p.next; s.end = !p.next; s.seen += p.seen;
+      // 파일이 수만 개일 때 매번 다시 그리면 화면이 버벅인다
+      if (performance.now() - drawn > 1500) { draw(); drawn = performance.now(); }
+    } while (s.next);
   } catch (e) { if (scanning === token) toast(e.message); }
   if (scanning === token) { scanning = false; drawScan(); draw(); }
 }
 function drawScan() {
-  $('scanned').textContent = `메시지 ${seen.toLocaleString()}개 확인` + (scanning ? ' 중' : next ? '' : ', 끝까지 봤습니다');
-  $('more').hidden = !scanning && !next && seen > 0;
-  $('more').textContent = scanning ? '멈추기' : seen ? '이전 파일 모두 찾기' : '다시 시도';
+  $('scanned').textContent = `메시지 ${cur.seen.toLocaleString()}개 확인` + (scanning ? ' 중' : !cur.end ? '' : ', 끝까지 봤습니다');
+  $('more').hidden = !scanning && cur.end;
+  $('more').textContent = scanning ? '멈추기' : cur.seen ? '이어서 찾기' : '다시 시도';
 }
-$('more').onclick = () => { if (scanning) { scanning = false; drawScan(); draw(); } else scan(Infinity); };
+$('more').onclick = () => { if (scanning) { scanning = false; drawScan(); draw(); } else scan(); };
 
 /* 목록 */
 function draw() {
   const q = $('q').value.trim().toLowerCase(), dup = new Set();
-  const found = files.filter(f => {
+  const found = cur.files.filter(f => {
     if (q && !(f.name + '\n' + f.caption).toLowerCase().includes(q)) return false;
     if ($('dedupe').checked) {
-      const k = f.name + '/' + f.size;
+      const k = f.topic + '/' + f.name + '/' + f.size;
       if (dup.has(k)) return false;
       dup.add(k);
     }
@@ -294,12 +314,13 @@ function draw() {
     return b;
   }));
   const by = {new: (a, b) => b.id - a.id, old: (a, b) => a.id - b.id, big: (a, b) => b.size - a.size,
-    name: (a, b) => a.name.localeCompare(b.name, 'ko', {numeric: true})}[$('sort').value];
+    name: (a, b) => collator.compare(a.name, b.name)}[$('sort').value];
   visible = found.filter(f => !kind || f.kind === kind).sort(by);
   const mode = $('group').value, groups = new Map();
   if (mode === 'kind') Object.keys(KINDS).forEach(k => groups.set(KINDS[k], []));
+  if (mode === 'topic') topics.forEach(t => groups.set(t.title, []));
   for (const f of visible) {
-    const g = mode === 'kind' ? KINDS[f.kind] : mode === 'month' ? `${f.date.slice(0, 4)}년 ${+f.date.slice(5, 7)}월` : '';
+    const g = mode === 'topic' ? f.topic_name : mode === 'kind' ? KINDS[f.kind] : mode === 'month' ? `${f.date.slice(0, 4)}년 ${+f.date.slice(5, 7)}월` : '';
     groups.has(g) || groups.set(g, []); groups.get(g).push(f);
   }
   visible = [...groups.values()].flat();
@@ -307,19 +328,20 @@ function draw() {
   const ids = new Set(visible.map(f => f.id));
   picked.forEach(id => ids.has(id) || picked.delete(id));
 
-  const out = []; let left = shown;
+  const out = [];
   for (const [name, list] of groups) {
-    if (!list.length || left <= 0) continue;
+    if (!list.length) continue;
+    const limit = shown.get(name) || SHOW;
     if (name) {
       const box = el('input', {type: 'checkbox', onchange: () => pick(list, box.checked)});
       box.dataset.group = name; box._list = list;
       out.push(el('label', {className: 'group'}, box, el('span', {className: 'num', textContent: `${name} ${list.length.toLocaleString()}개`})));
     }
-    out.push(el('div', {className: 'files'}, ...list.slice(0, left).map(row)));
-    left -= list.length;
+    out.push(el('div', {className: 'files'}, ...list.slice(0, limit).map(row)));
+    if (list.length > limit) out.push(el('p', {style: 'text-align:center'}, el('button', {
+      textContent: `${name} 더 보기 (${(list.length - limit).toLocaleString()}개 남음)`.trim(), onclick: () => { shown.set(name, limit + 400); draw(); }})));
   }
-  if (visible.length > shown) out.push(el('p', {style: 'text-align:center'}, el('button', {textContent: `더 보기 (${(visible.length - shown).toLocaleString()}개 남음)`, onclick: () => { shown += SHOW; draw(); }})));
-  if (!visible.length) out.push(el('p', {className: 'empty', textContent: scanning ? '파일을 찾고 있습니다…' : files.length ? '조건에 맞는 파일이 없습니다.' : '확인한 메시지에는 파일이 없습니다.'}));
+  if (!visible.length) out.push(el('p', {className: 'empty', textContent: scanning ? '파일을 찾고 있습니다…' : cur.files.length ? '조건에 맞는 파일이 없습니다.' : '확인한 메시지에는 파일이 없습니다.'}));
   $('list').className = big ? 'grid' : '';
   $('list').replaceChildren(...out); marks();
 }
@@ -353,7 +375,7 @@ function marks() {
   $('picked').textContent = picked.size ? `${picked.size.toLocaleString()}개 선택, ${size(sum)}` : '선택한 파일 없음';
   $('go').disabled = !picked.size; $('none').hidden = !picked.size;
 }
-function reset() { shown = SHOW; draw(); }
+function reset() { shown.clear(); draw(); }
 $('q').oninput = $('group').onchange = $('sort').onchange = $('dedupe').onchange = reset;
 $('view').onclick = () => { big = !big; $('view').setAttribute('aria-pressed', big); $('view').textContent = big ? '목록으로 보기' : '크게 보기'; draw(); };
 $('all').onchange = () => pick(visible, $('all').checked);

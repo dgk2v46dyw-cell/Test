@@ -177,6 +177,46 @@ async def test_describe():
     assert describe(message(None)) is None
 
 
+async def test_topics(tmp_path):
+    class R:
+        def __init__(self, topics, messages, count): self.topics, self.messages, self.count = topics, messages, count
+
+    def topic(i, title):
+        return t.ForumTopic(i, datetime.now(timezone.utc), t.PeerChannel(5), title, 0, i * 10, 0, 0, 0, 0, 0, 0, t.PeerUser(1), None)
+
+    def head(**kw):
+        return t.MessageReplyHeader(**kw)
+
+    msgs = [message(document(f"{n}.pdf"), reply_to=r) for n, r in [
+        ("일반", None), ("일반답장", head(reply_to_msg_id=3)), ("바로", head(forum_topic=True, reply_to_msg_id=20)),
+        ("답장", head(forum_topic=True, reply_to_msg_id=99, reply_to_top_id=20)), ("지워짐", head(forum_topic=True, reply_to_msg_id=77))]]
+    for n, m in enumerate(msgs):
+        m.id = 100 - n
+    asked = []
+
+    class Client:
+        async def get_entity(self, chat): return type("E", (), dict(forum=True, noforwards=False))
+        async def get_input_entity(self, chat): return t.InputPeerChannel(5, 1)
+        async def __call__(self, req):
+            asked.append(("topics", req.offset_topic, req.offset_id))
+            return R([topic(1, "General"), topic(20, "미적분")], [], 3) if not req.offset_topic else R([topic(30, "기하")], [], 3)
+        async def iter_messages(self, chat, limit, offset_id, **kw):
+            asked.append(kw)
+            for m in msgs:
+                yield m
+
+    tg = Telegram(tmp_path / "data")
+    tg.client = Client()
+    assert [x["title"] for x in await tg.topics(5)] == ["General", "미적분", "기하"]
+    assert asked == [("topics", 0, 0), ("topics", 20, 200)]
+    items, _, seen = await tg.page(5, 0, 500)
+    assert [i["topic_name"] for i in items] == ["General", "General", "미적분", "미적분", "주제 77"] and seen == 5
+    assert [i["name"] for i in (await tg.page(5, 0, 500, 1))[0]] == ["일반.pdf", "일반답장.pdf"]
+    await tg.page(5, 0, 500, 20)
+    assert asked[-3:] == [{}, {}, {"reply_to": 20}]
+    assert folder_for(tmp_path, "방", items[2], "topic") == tmp_path / "방/미적분/문서"
+
+
 async def test_expired_reference_continues(tmp_path):
     calls = []
 

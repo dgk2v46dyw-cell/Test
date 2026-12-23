@@ -5,7 +5,8 @@ import sqlite3
 from pathlib import Path
 
 from telethon import TelegramClient, errors
-from telethon.tl.types import (InputPhotoFileLocation, MessageMediaDocument, MessageMediaPhoto,
+from telethon.tl.functions.messages import GetForumTopicsRequest
+from telethon.tl.types import (ForumTopic, InputPhotoFileLocation, MessageMediaDocument, MessageMediaPhoto,
                                PhotoSize, PhotoSizeProgressive)
 
 from downloads import CHUNK
@@ -30,7 +31,18 @@ class UserError(Exception):
     """화면에 그대로 보여줄 오류."""
 
 
-def describe(msg, chat_protected=False):
+GENERAL = 1  # 주제로 나뉜 단체방의 기본 주제("일반") 번호
+
+
+def topic_of(msg):
+    """주제로 나뉜 단체방에서 이 메시지가 속한 주제 번호. 아무 표시가 없으면 일반 주제다."""
+    r = msg.reply_to
+    if not getattr(r, "forum_topic", False):
+        return GENERAL
+    return r.reply_to_top_id or r.reply_to_msg_id or GENERAL
+
+
+def describe(msg, chat_protected=False, topics=None):
     """메시지에 저장할 만한 파일이 있으면 요약 정보를, 없으면 None을 돌려준다."""
     media = msg.media
     if not isinstance(media, (MessageMediaDocument, MessageMediaPhoto)) or not msg.file:
@@ -50,7 +62,9 @@ def describe(msg, chat_protected=False):
     if not name:
         label = {"photo": "사진", "video": "동영상", "audio": "음성"}.get(kind, "파일")
         name = f"{label}_{when:%Y-%m-%d}_{msg.id}{msg.file.ext or ''}"
+    topic = topic_of(msg) if topics else 0
     return dict(
+        topic=topic, topic_name=topics.get(topic, f"주제 {topic}") if topics else "",
         id=msg.id, name=safe_name(name), kind=kind, size=biggest_photo(msg.photo)[0] if msg.photo else msg.file.size or 0,
         date=when.strftime("%Y-%m-%d %H:%M"), caption=(msg.message or "")[:300],
         duration=int(msg.file.duration or 0),
@@ -68,7 +82,7 @@ class Telegram:
         os.chmod(self.dir, 0o700)  # 로그인 정보가 들어 있는 폴더
         self.config = self.dir / "api.json"
         self.client, self.state, self.phone, self.me = None, "need_api", None, ""
-        self.cache, self.titles = {}, {}
+        self.cache, self.titles, self.info = {}, {}, {}
 
     async def start(self):
         if not self.config.exists():
@@ -140,7 +154,7 @@ class Telegram:
     async def logout(self):
         if self.client:
             await self.client.log_out()
-        self.client, self.cache, self.titles, self.me = None, {}, {}, ""
+        self.client, self.cache, self.titles, self.info, self.me = None, {}, {}, {}, ""
         await self.start()
 
     async def chats(self):
@@ -151,14 +165,44 @@ class Telegram:
         self.titles = {c["id"]: c["title"] for c in out}
         return out
 
-    async def page(self, chat, before, limit):
-        """before번보다 오래된 메시지 limit개를 훑는다. (파일 목록, 다음 시작점, 훑은 개수)"""
-        protected = bool(getattr(await self.client.get_entity(chat), "noforwards", False))
+    async def _chat_info(self, chat, fresh=False):
+        """(저장 금지 여부, {주제 번호: 주제 이름}). 주제가 없는 대화방이면 빈 사전."""
+        if fresh or chat not in self.info:
+            entity = await self.client.get_entity(chat)
+            topics = await self._load_topics(chat) if getattr(entity, "forum", False) else {}
+            self.info[chat] = bool(getattr(entity, "noforwards", False)), topics
+        return self.info[chat]
+
+    async def _load_topics(self, chat):
+        peer = await self.client.get_input_entity(chat)
+        topics, date, msg_id, last = {GENERAL: "일반"}, None, 0, 0
+        while True:
+            r = await self.client(GetForumTopicsRequest(
+                peer=peer, offset_date=date, offset_id=msg_id, offset_topic=last, limit=100))
+            page = [t for t in r.topics if isinstance(t, ForumTopic)]
+            new = [t for t in page if t.id not in topics or t.id == GENERAL]
+            topics.update({t.id: t.title for t in page})
+            if not new or len(topics) >= r.count or page[-1].id == last:
+                return topics
+            last, msg_id = page[-1].id, page[-1].top_message
+            date = next((m.date for m in r.messages if m.id == msg_id), page[-1].date)
+
+    async def topics(self, chat):
+        _, topics = await self._chat_info(chat, fresh=True)
+        return [dict(id=i, title=t) for i, t in topics.items()]
+
+    async def page(self, chat, before, limit, topic=0):
+        """before번보다 오래된 메시지 limit개를 훑는다. (파일 목록, 다음 시작점, 훑은 개수)
+
+        topic을 주면 그 주제만 훑는다. 일반 주제는 따로 요청할 수 없어 전체에서 골라낸다.
+        """
+        protected, topics = await self._chat_info(chat)
+        only = {"reply_to": topic} if topic > GENERAL else {}
         items, last, seen = [], 0, 0
-        async for msg in self.client.iter_messages(chat, limit=limit, offset_id=before):
+        async for msg in self.client.iter_messages(chat, limit=limit, offset_id=before, **only):
             seen, last = seen + 1, msg.id
-            item = describe(msg, protected)
-            if item:
+            item = describe(msg, protected, topics)
+            if item and (not topic or item["topic"] == topic):
                 self.cache[chat, msg.id] = msg, item
                 items.append(item)
         return items, (last if seen == limit else 0), seen
@@ -170,11 +214,11 @@ class Telegram:
         return [self.cache[chat, i][1] for i in ids if (chat, i) in self.cache]
 
     async def _reload(self, chat, ids):
-        protected = bool(getattr(await self.client.get_entity(chat), "noforwards", False))
+        protected, topics = await self._chat_info(chat)
         for i in ids:
             self.cache.pop((chat, i), None)
         for msg in await self.client.get_messages(chat, ids=ids):
-            item = msg and describe(msg, protected)
+            item = msg and describe(msg, protected, topics)
             if item:
                 self.cache[chat, msg.id] = msg, item
 

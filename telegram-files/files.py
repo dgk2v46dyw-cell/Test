@@ -52,6 +52,10 @@ def safe_name(name, fallback="이름없음", limit=150):
 
 def folder_for(root, chat_title, item, layout):
     base = Path(root) / safe_name(chat_title, "대화방")
+    if layout == "topic":
+        if item.get("topic_name"):
+            base /= safe_name(item["topic_name"], "주제")
+        return base / KINDS[item["kind"]]
     if layout == "type":
         return base / KINDS[item["kind"]]
     if layout == "month":

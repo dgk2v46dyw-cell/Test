@@ -9,6 +9,7 @@ CHATS = [(1, "생명과학 자료방", "channel"), (2, "약학 동아리", "grou
          (4, "저작권 보호 채널", "channel"), (5, "저장한 메시지", "user")]
 NAMES = ["효소 반응속도 실험.mp4", "약물동태학 기초.pdf", "세포호흡 정리.hwp", "모의고사 해설.mp4", "실험 사진.jpg",
          "탐구보고서 양식.docx", "강의 녹음.m4a", "기출문제 모음.zip", "발표자료.pptx", "데이터.xlsx"]
+TOPICS = {1: "일반", 2: "미적분", 3: "확률과 통계", 4: "모의고사 풀이"}  # 3번 대화방만 주제로 나뉜다
 COLORS = ["#5b8a72", "#b9824f", "#55799e", "#8f6a8f", "#a35d5d"]
 
 
@@ -24,7 +25,9 @@ class Demo:
                 when -= timedelta(hours=rnd.randint(1, 20))
                 stem, ext = rnd.choice(NAMES).rsplit(".", 1)
                 kind = kind_of("a." + ext)
+                topic = rnd.choice(list(TOPICS)) if cid == 3 else 0
                 items.append(dict(
+                    topic=topic, topic_name=TOPICS.get(topic, ""),
                     id=i, name=f"{stem} {rnd.randint(1, 60)}강.{ext}", kind=kind,
                     size=rnd.randint(2_000_000, 9_000_000) if kind == "video" else rnd.randint(40_000, 2_000_000),
                     date=when.strftime("%Y-%m-%d %H:%M"), caption="", protected=cid == 4,
@@ -41,8 +44,12 @@ class Demo:
         self.titles = {i: t for i, t, _ in CHATS}
         return [dict(id=i, title=t, kind=k) for i, t, k in CHATS]
 
-    async def page(self, chat, before, limit):
-        rows = [x for x in self.data[chat] if not before or x["id"] < before][:limit]
+    async def topics(self, chat):
+        return [dict(id=i, title=t) for i, t in TOPICS.items()] if chat == 3 else []
+
+    async def page(self, chat, before, limit, topic=0):
+        rows = [x for x in self.data[chat]
+                if (not before or x["id"] < before) and (not topic or x["topic"] == topic)][:limit]
         return rows, (rows[-1]["id"] if len(rows) == limit else 0), len(rows)
 
     async def items(self, chat, ids):
