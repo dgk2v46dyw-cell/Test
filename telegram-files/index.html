@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>텔레그램 파일 정리함</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#f4f6f3, #151917); --panel: light-dark(#fff, #1d2320); --line: light-dark(#dbe1da, #323b36);
+  --ink: light-dark(#18211c, #e8eeea); --dim: light-dark(#5b6860, #9baaa1);
+  --key: light-dark(#17694a, #6fcf9f); --on-key: light-dark(#fff, #0c1f16);
+  --soft: light-dark(#e3efe7, #243a2f); --bad: light-dark(#b03a2e, #f0988c);
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body { margin: 0; height: 100dvh; background: var(--bg); color: var(--ink);
+  font: 15px/1.5 Pretendard, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif; word-break: keep-all }
+button, input, select { font: inherit; color: inherit }
+button { cursor: pointer; border: 1px solid var(--line); background: var(--panel); border-radius: 7px; padding: 6px 12px; white-space: nowrap }
+button:hover:not(:disabled) { border-color: var(--key) }
+button:disabled { opacity: .45; cursor: default }
+button.main { background: var(--key); border-color: var(--key); color: var(--on-key); font-weight: 600 }
+button.plain { border-color: transparent; background: none; color: var(--dim); padding: 6px 8px }
+input:not([type=checkbox]), select { border: 1px solid var(--line); background: var(--panel); border-radius: 7px; padding: 6px 10px; min-width: 0 }
+input[type=checkbox] { width: 17px; height: 17px; accent-color: var(--key); margin: 0; flex: none }
+:focus-visible { outline: 2px solid var(--key); outline-offset: 1px }
+h1, h2 { margin: 0; font-size: 17px }
+.dim { color: var(--dim) } .bad { color: var(--bad) } .num { font-variant-numeric: tabular-nums }
+.cut { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0 }
+
+#login { max-width: 440px; margin: 0 auto; padding: 12vh 20px 40px }
+#login h1 { font-size: 24px; margin-bottom: 8px }
+#login form { display: grid; gap: 12px; margin-top: 22px }
+#login label { display: grid; gap: 4px; font-weight: 600 }
+#login input { padding: 10px 12px }
+#login ol { padding-left: 20px; margin: 12px 0 0 }
+a { color: var(--key) }
+
+#app { height: 100%; display: grid; grid-template: minmax(0, 1fr) auto / 260px minmax(0, 1fr) }
+aside { grid-row: 1 / 3; border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; background: var(--panel) }
+aside header { padding: 16px 14px 10px; display: grid; gap: 10px }
+#chats { overflow: auto; flex: 1; padding: 0 8px }
+#chats button { display: flex; gap: 8px; align-items: baseline; width: 100%; text-align: left; border: 0; background: none; padding: 8px 10px }
+#chats button:hover { background: var(--bg) }
+#chats button[aria-current=true] { background: var(--soft); font-weight: 600 }
+#chats small { color: var(--dim); font-weight: 400; margin-left: auto }
+aside footer { border-top: 1px solid var(--line); padding: 8px 14px; display: flex; align-items: center; justify-content: space-between }
+
+main { display: flex; flex-direction: column; min-height: 0; min-width: 0 }
+.bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 0 20px }
+.bar.top { padding-top: 14px; padding-bottom: 10px; justify-content: space-between }
+#q { flex: 1 1 180px }
+#kinds { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 20px }
+#kinds button { padding: 3px 11px; border-radius: 99px }
+#kinds button[aria-pressed=true] { background: var(--soft); border-color: var(--key); font-weight: 600 }
+#list { overflow: auto; flex: 1; padding: 0 20px 20px; border-top: 1px solid var(--line) }
+.group { display: flex; align-items: center; gap: 10px; padding: 16px 10px 6px; font-weight: 600 }
+.file { display: grid; grid-template-columns: auto 48px minmax(0, 1fr) 84px 130px; gap: 12px; align-items: center;
+  padding: 6px 10px; border-bottom: 1px solid var(--line); cursor: pointer; user-select: none }
+.file:hover { background: var(--panel) }
+.file.on { background: var(--soft) }
+.file.locked { cursor: not-allowed; opacity: .6 }
+.pic { position: relative; width: 48px; height: 36px; border-radius: 5px; overflow: hidden; background: var(--soft); color: var(--key);
+  display: grid; place-items: center; font-size: 11px; font-weight: 700 }
+.pic img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover }
+.file .r { text-align: right }
+.grid .files { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px }
+.grid .file { grid-template: auto auto auto / auto minmax(0, 1fr); gap: 4px 8px; border: 1px solid var(--line); border-radius: 8px; padding: 8px; align-content: start }
+.grid .pic { grid-column: 1 / 3; grid-row: 1; width: 100%; height: 110px; font-size: 14px }
+.grid .file .r { text-align: left; grid-column: 2; font-size: 13px } .grid .file .when { display: none }
+.empty { padding: 14vh 20px; text-align: center; color: var(--dim) }
+
+#dock { border-top: 1px solid var(--line); background: var(--panel); padding: 12px 20px; display: grid; gap: 10px }
+#dock .row { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center }
+#root { flex: 1 1 220px }
+progress { width: 100%; height: 8px; accent-color: var(--key) }
+#jobs { max-height: 26vh; overflow: auto; border-top: 1px solid var(--line) }
+#jobs div { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; padding: 5px 2px; font-size: 14px }
+#toast { position: fixed; top: 16px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: 8px; max-width: 90vw; z-index: 9 }
+
+@media (max-width: 760px) {
+  #app { height: auto; min-height: 100%; grid-template: auto 1fr auto / minmax(0, 1fr) }
+  #list { overflow: visible } #dock { position: sticky; bottom: 0 }
+  aside { grid-row: auto; border-right: 0; border-bottom: 1px solid var(--line); max-height: 32vh }
+  aside header { padding: 10px 14px 6px } aside header h1 { display: none } aside footer { padding: 2px 14px }
+  .bar, #kinds, #list, #dock { padding-left: 12px; padding-right: 12px }
+  .file { grid-template-columns: auto 48px minmax(0, 1fr) 70px; padding: 6px 2px } .file .when { display: none }
+}
+</style>
+</head>
+<body>
+<section id="login" hidden>
+  <h1>텔레그램 파일 정리함</h1>
+  <div id="help"></div>
+  <form id="form"></form>
+  <p class="bad" id="loginError" role="alert"></p>
+</section>
+
+<div id="app" hidden>
+  <aside>
+    <header><h1>텔레그램 파일 정리함</h1><input id="chatQ" type="search" placeholder="대화방 찾기" aria-label="대화방 찾기"></header>
+    <nav id="chats" aria-label="대화방"></nav>
+    <footer><span id="me" class="cut dim"></span><button class="plain" id="logout">로그아웃</button></footer>
+  </aside>
+  <main>
+    <div class="bar top">
+      <h2 id="title" class="cut">대화방을 고르세요</h2>
+      <div class="bar" style="padding:0" id="scan" hidden><span class="dim num" id="scanned"></span><button id="more"></button></div>
+    </div>
+    <div class="bar" id="tools" hidden>
+      <input id="q" type="search" placeholder="파일 이름, 글 내용으로 찾기" aria-label="파일 찾기">
+      <select id="group" aria-label="묶어 보기"><option value="kind">종류별로 묶기</option><option value="month">월별로 묶기</option><option value="">묶지 않기</option></select>
+      <select id="sort" aria-label="정렬"><option value="new">최신순</option><option value="old">오래된순</option><option value="name">이름순</option><option value="big">큰 파일순</option></select>
+      <label class="bar" style="padding:0"><input type="checkbox" id="dedupe" checked>중복 숨기기</label>
+      <button id="view" aria-pressed="false">크게 보기</button>
+    </div>
+    <div id="kinds" hidden></div>
+    <div id="list"><p class="empty">왼쪽에서 대화방을 고르면 올라온 파일이 정리되어 나옵니다.</p></div>
+  </main>
+  <section id="dock" aria-label="다운로드">
+    <div class="row">
+      <label class="row"><input type="checkbox" id="all"><span>보이는 파일 모두</span></label>
+      <strong class="num" id="picked">선택한 파일 없음</strong>
+      <button class="plain" id="none">선택 해제</button>
+    </div>
+    <div class="row">
+      <input id="root" aria-label="저장 폴더" title="저장 폴더">
+      <select id="layout" aria-label="폴더 정리 방식"><option value="type">대화방 / 종류별 폴더</option><option value="month">대화방 / 월별 폴더</option><option value="flat">대화방 폴더 하나에</option></select>
+      <button id="open">폴더 열기</button>
+      <button class="main" id="go" disabled>한번에 다운로드</button>
+    </div>
+    <div id="progress" hidden>
+      <div class="row"><span class="num" id="state" role="status"></span><span style="flex:1"></span>
+        <button class="plain" id="toggle">자세히</button><button class="plain" id="retry">실패한 파일 다시 받기</button>
+        <button class="plain" id="cancel">모두 취소</button><button class="plain" id="clear">기록 지우기</button></div>
+      <progress id="meter" max="1" value="0" aria-label="전체 진행률"></progress>
+      <div id="jobs" hidden></div>
+    </div>
+  </section>
+</div>
+<div id="toast" role="alert" hidden></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const KINDS = {video: '동영상', photo: '사진', doc: '문서', audio: '음악·음성', archive: '압축파일', etc: '기타'};
+const SHOW = 400;
+let chats = [], chat = null, files = [], next = 0, seen = 0, scanning = false, kind = '', shown = SHOW, big = false;
+let picked = new Set(), visible = [], anchor = null, polling = false, speed = [];
+
+function el(tag, props = {}, ...kids) {
+  const n = Object.assign(document.createElement(tag), props);
+  n.append(...kids.filter(k => k != null));
+  return n;
+}
+async function api(path, body) {
+  let r, data;
+  try {
+    r = await fetch('/api/' + path, body === undefined ? {} :
+      {method: 'POST', headers: {'X-App': 'telegram-files', 'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+    data = await r.json();
+  } catch { throw new Error('앱과 연결이 끊겼습니다. 검은 실행 창이 켜져 있는지 확인하세요.'); }
+  if (!r.ok) throw new Error(data.error);
+  return data;
+}
+let toastTimer;
+function toast(text) {
+  $('toast').textContent = text; $('toast').hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => $('toast').hidden = true, 5000);
+}
+const act = f => async (...a) => { try { await f(...a); } catch (e) { toast(e.message); } };
+function size(b) {
+  const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0;
+  while (b >= 1000 && i < 4) { b /= 1024; i++; }
+  return (i && b < 10 ? b.toFixed(1) : Math.round(b)) + ' ' + u[i];
+}
+function clock(s) {
+  const p = n => String(n).padStart(2, '0'), h = Math.floor(s / 3600);
+  return (h ? h + ':' + p(Math.floor(s / 60) % 60) : Math.floor(s / 60)) + ':' + p(s % 60);
+}
+
+/* 로그인 */
+const STEPS = {
+  need_api: {step: 'api', fields: [['id', 'api_id', 'text'], ['hash', 'api_hash', 'text']], button: '다음', help: () => [
+    el('p', {textContent: '처음 한 번만, 텔레그램에서 무료로 받는 앱 번호가 필요합니다.'}),
+    el('ol', {}, el('li', {}, el('a', {href: 'https://my.telegram.org/apps', target: '_blank', rel: 'noreferrer', textContent: 'my.telegram.org/apps'}), '에 전화번호로 로그인'),
+      el('li', {textContent: '앱 이름을 아무거나 적고 만들기'}), el('li', {textContent: '나온 api_id와 api_hash를 아래에 붙여넣기'}))]},
+  need_phone: {step: 'phone', fields: [['v', '전화번호', 'tel', '+821012345678']], button: '인증 코드 받기', help: () => ['국가번호까지 적어 주세요. 한국은 +82이고 010의 앞 0은 뺍니다.']},
+  need_code: {step: 'code', fields: [['v', '인증 코드', 'text']], button: '로그인', help: () => ['텔레그램 앱으로 온 숫자 코드를 적으세요. 이 코드는 다른 사람에게 알려주지 마세요.']},
+  need_password: {step: 'password', fields: [['v', '2단계 인증 비밀번호', 'password']], button: '로그인', help: () => ['텔레그램에 설정해 둔 2단계 인증 비밀번호가 필요합니다.']},
+};
+function route(s) {
+  $('login').hidden = s.state === 'ready'; $('app').hidden = s.state !== 'ready';
+  if (s.state === 'ready') {
+    $('me').textContent = s.me; $('logout').hidden = s.demo; $('root').value = s.root;
+    loadChats(); poll();
+    return;
+  }
+  const c = STEPS[s.state];
+  $('help').replaceChildren(...c.help()); $('loginError').textContent = '';
+  const button = el('button', {className: 'main', textContent: c.button});
+  $('form').replaceChildren(...c.fields.map(([name, label, type, hint]) =>
+    el('label', {}, label, el('input', {name, type, required: true, placeholder: hint || '', autocomplete: 'off'}))), button);
+  if (s.state !== 'need_api') $('form').append(el('button', {type: 'button', className: 'plain', textContent: '처음부터 다시 하기', onclick: act(async () => route(await api('login', {step: 'reset'})))}));
+  $('form').onsubmit = async e => {
+    e.preventDefault(); button.disabled = true;
+    const d = Object.fromEntries(new FormData($('form')));
+    try { route(await api('login', {step: c.step, value: c.step === 'api' ? d : d.v})); }
+    catch (err) {
+      const now = await api('status').catch(() => s);
+      if (now.state !== s.state) route(now);
+      $('loginError').textContent = err.message;
+    } finally { button.disabled = false; }
+  };
+  $('form').elements[0].focus();
+}
+$('logout').onclick = act(async () => {
+  if (!confirm('로그아웃할까요? 받는 중인 파일은 취소됩니다.')) return;
+  await api('logout', {}); location.reload();
+});
+
+/* 대화방 */
+const loadChats = act(async () => { chats = await api('chats'); drawChats(); });
+function drawChats() {
+  const q = $('chatQ').value.trim().toLowerCase(), label = {channel: '채널', group: '그룹', user: ''};
+  const rows = chats.filter(c => c.title.toLowerCase().includes(q)).map(c => {
+    const b = el('button', {onclick: () => openChat(c)}, el('span', {className: 'cut', textContent: c.title}), el('small', {textContent: label[c.kind]}));
+    b.setAttribute('aria-current', chat?.id === c.id);
+    return b;
+  });
+  $('chats').replaceChildren(...rows.length ? rows : [el('p', {className: 'dim', style: 'padding:0 10px', textContent: '찾는 대화방이 없습니다.'})]);
+}
+$('chatQ').oninput = drawChats;
+
+function openChat(c) {
+  chat = c; files = []; next = seen = 0; picked.clear(); kind = ''; anchor = null; shown = SHOW; $('q').value = '';
+  $('title').textContent = c.title; $('scan').hidden = $('tools').hidden = $('kinds').hidden = false;
+  drawChats(); draw(); scan(2000);
+}
+/* 최근 메시지부터 훑는다. 끝까지 훑는 동안 멈출 수 있다. */
+async function scan(limit) {
+  const mine = chat, token = scanning = {}; let count = 0;
+  try {
+    do {
+      drawScan();
+      const p = await api(`files?chat=${mine.id}&before=${next}`);
+      if (scanning !== token) return;
+      files.push(...p.items); next = p.next; seen += p.seen; count += p.seen; draw();
+    } while (next && count < limit);
+  } catch (e) { if (scanning === token) toast(e.message); }
+  if (scanning === token) { scanning = false; drawScan(); draw(); }
+}
+function drawScan() {
+  $('scanned').textContent = `메시지 ${seen.toLocaleString()}개 확인` + (scanning ? ' 중' : next ? '' : ', 끝까지 봤습니다');
+  $('more').hidden = !scanning && !next && seen > 0;
+  $('more').textContent = scanning ? '멈추기' : seen ? '이전 파일 모두 찾기' : '다시 시도';
+}
+$('more').onclick = () => { if (scanning) { scanning = false; drawScan(); draw(); } else scan(Infinity); };
+
+/* 목록 */
+function draw() {
+  const q = $('q').value.trim().toLowerCase(), dup = new Set();
+  const found = files.filter(f => {
+    if (q && !(f.name + '\n' + f.caption).toLowerCase().includes(q)) return false;
+    if ($('dedupe').checked) {
+      const k = f.name + '/' + f.size;
+      if (dup.has(k)) return false;
+      dup.add(k);
+    }
+    return true;
+  });
+  const n = {}; found.forEach(f => n[f.kind] = (n[f.kind] || 0) + 1);
+  if (kind && !n[kind]) kind = '';
+  $('kinds').replaceChildren(...[['', '전체'], ...Object.entries(KINDS)].filter(([k]) => !k || n[k]).map(([k, t]) => {
+    const b = el('button', {className: 'num', textContent: `${t} ${(k ? n[k] : found.length).toLocaleString()}`, onclick: () => { kind = k; reset(); }});
+    b.setAttribute('aria-pressed', kind === k);
+    return b;
+  }));
+  const by = {new: (a, b) => b.id - a.id, old: (a, b) => a.id - b.id, big: (a, b) => b.size - a.size,
+    name: (a, b) => a.name.localeCompare(b.name, 'ko', {numeric: true})}[$('sort').value];
+  visible = found.filter(f => !kind || f.kind === kind).sort(by);
+  const mode = $('group').value, groups = new Map();
+  if (mode === 'kind') Object.keys(KINDS).forEach(k => groups.set(KINDS[k], []));
+  for (const f of visible) {
+    const g = mode === 'kind' ? KINDS[f.kind] : mode === 'month' ? `${f.date.slice(0, 4)}년 ${+f.date.slice(5, 7)}월` : '';
+    groups.has(g) || groups.set(g, []); groups.get(g).push(f);
+  }
+  visible = [...groups.values()].flat();
+  // 숨겨진 파일이 모르는 사이 받아지지 않도록, 화면에서 사라진 선택은 푼다
+  const ids = new Set(visible.map(f => f.id));
+  picked.forEach(id => ids.has(id) || picked.delete(id));
+
+  const out = []; let left = shown;
+  for (const [name, list] of groups) {
+    if (!list.length || left <= 0) continue;
+    if (name) {
+      const box = el('input', {type: 'checkbox', onchange: () => pick(list, box.checked)});
+      box.dataset.group = name; box._list = list;
+      out.push(el('label', {className: 'group'}, box, el('span', {className: 'num', textContent: `${name} ${list.length.toLocaleString()}개`})));
+    }
+    out.push(el('div', {className: 'files'}, ...list.slice(0, left).map(row)));
+    left -= list.length;
+  }
+  if (visible.length > shown) out.push(el('p', {style: 'text-align:center'}, el('button', {textContent: `더 보기 (${(visible.length - shown).toLocaleString()}개 남음)`, onclick: () => { shown += SHOW; draw(); }})));
+  if (!visible.length) out.push(el('p', {className: 'empty', textContent: scanning ? '파일을 찾고 있습니다…' : files.length ? '조건에 맞는 파일이 없습니다.' : '확인한 메시지에는 파일이 없습니다.'}));
+  $('list').className = big ? 'grid' : '';
+  $('list').replaceChildren(...out); marks();
+}
+function row(f) {
+  const pic = el('div', {className: 'pic', textContent: KINDS[f.kind].slice(0, 3)});
+  if (f.thumb) pic.append(el('img', {loading: 'lazy', alt: '', src: `/api/thumb?chat=${chat.id}&id=${f.id}`, onerror() { this.remove(); }}));
+  const box = el('input', {type: 'checkbox', disabled: f.protected, ariaLabel: f.name});
+  const note = f.protected ? '채널에서 저장을 막은 파일' : [f.duration && clock(f.duration), f.caption.replace(/\s+/g, ' ')].filter(Boolean).join(' · ');
+  const n = el('div', {className: 'file' + (f.protected ? ' locked' : ''), title: f.name}, box, pic,
+    el('div', {className: 'cut'}, el('div', {className: 'cut', textContent: f.name}), note ? el('small', {className: 'dim cut', style: 'display:block', textContent: note}) : null),
+    el('span', {className: 'r num', textContent: size(f.size)}), el('span', {className: 'r num dim when', textContent: f.date}));
+  n.dataset.id = f.id;
+  n.onclick = e => {
+    if (f.protected) return;
+    const on = !picked.has(f.id), a = visible.findIndex(x => x.id === anchor), b = visible.indexOf(f);
+    pick(e.shiftKey && a >= 0 ? visible.slice(Math.min(a, b), Math.max(a, b) + 1) : [f], on);
+    anchor = f.id;
+  };
+  return n;
+}
+function pick(list, on) { list.forEach(f => f.protected || (on ? picked.add(f.id) : picked.delete(f.id))); marks(); }
+function tri(box, list) {
+  const can = list.filter(f => !f.protected), n = can.filter(f => picked.has(f.id)).length;
+  box.disabled = !can.length; box.checked = n > 0 && n === can.length; box.indeterminate = n > 0 && n < can.length;
+}
+function marks() {
+  document.querySelectorAll('.file').forEach(n => { const on = picked.has(+n.dataset.id); n.classList.toggle('on', on); n.firstChild.checked = on; });
+  document.querySelectorAll('[data-group]').forEach(b => tri(b, b._list));
+  tri($('all'), visible);
+  const sum = visible.reduce((s, f) => s + (picked.has(f.id) ? f.size : 0), 0);
+  $('picked').textContent = picked.size ? `${picked.size.toLocaleString()}개 선택, ${size(sum)}` : '선택한 파일 없음';
+  $('go').disabled = !picked.size; $('none').hidden = !picked.size;
+}
+function reset() { shown = SHOW; draw(); }
+$('q').oninput = $('group').onchange = $('sort').onchange = $('dedupe').onchange = reset;
+$('view').onclick = () => { big = !big; $('view').setAttribute('aria-pressed', big); $('view').textContent = big ? '목록으로 보기' : '크게 보기'; draw(); };
+$('all').onchange = () => pick(visible, $('all').checked);
+$('none').onclick = () => { picked.clear(); marks(); };
+
+/* 다운로드 */
+$('go').onclick = act(async () => {
+  $('go').disabled = true;
+  try {
+    const ids = visible.filter(f => picked.has(f.id)).map(f => f.id);
+    const r = await api('download', {chat: chat.id, title: chat.title, ids, root: $('root').value, layout: $('layout').value});
+    if (r.added < r.asked) toast(`${r.asked - r.added}개는 이미 대기 중이거나 받을 수 없어 뺐습니다.`);
+    picked.clear(); poll();
+  } finally { marks(); }
+});
+$('open').onclick = act(() => api('open', {}));
+for (const a of ['cancel', 'retry', 'clear']) $(a).onclick = act(async () => { await api('jobs/' + a, {}); poll(); });
+$('toggle').onclick = () => { $('jobs').hidden = !$('jobs').hidden; $('toggle').textContent = $('jobs').hidden ? '자세히' : '접기'; };
+
+async function poll() {
+  if (polling) return;
+  polling = true; speed = [];
+  try {
+    for (;;) {
+      const s = await api('jobs'), c = s.counts; drawJobs(s);
+      if (!c.running && !c.queued) break;
+      await new Promise(r => setTimeout(r, 700));
+    }
+  } catch (e) { toast(e.message); }
+  polling = false;
+}
+function drawJobs(s) {
+  const c = s.counts, total = Object.values(c).reduce((a, b) => a + b, 0), busy = (c.running || 0) + (c.queued || 0);
+  $('progress').hidden = !total;
+  speed.push([performance.now(), s.done]); if (speed.length > 8) speed.shift();
+  const [t0, d0] = speed[0], dt = (performance.now() - t0) / 1000, v = dt > 1 ? Math.max(0, s.done - d0) / dt : 0;
+  const ok = (c.done || 0) + (c.skipped || 0);
+  $('state').textContent = [
+    busy ? `${total - (c.cancelled || 0)}개 중 ${ok}개 완료` : `다운로드 끝: ${c.done || 0}개 받음`,
+    c.skipped && `${c.skipped}개는 이미 있음`, c.failed && `${c.failed}개 실패`, c.cancelled && `${c.cancelled}개 취소`,
+    busy && `${size(s.done)} / ${size(s.total)}`, busy && v && `초당 ${size(v)}`].filter(Boolean).join(', ');
+  $('meter').value = s.total ? s.done / s.total : 0;
+  $('cancel').hidden = !busy; $('clear').hidden = !!busy; $('retry').hidden = !(c.failed || (!busy && c.cancelled));
+  $('retry').textContent = c.failed ? '실패한 파일 다시 받기' : '취소한 파일 다시 받기';
+  const word = {queued: '대기', done: '완료', skipped: '이미 있음', cancelled: '취소'};
+  $('jobs').replaceChildren(...s.jobs.map(j => el('div', {}, el('span', {className: 'cut', textContent: j.name, title: j.path}),
+    el('span', {className: 'num ' + (j.state === 'failed' ? 'bad' : 'dim'), textContent: j.state === 'running' ? `${Math.floor(j.done / (j.size || 1) * 100)}%` : j.state === 'failed' ? '실패: ' + j.error : word[j.state]}))),
+    ...s.hidden ? [el('div', {className: 'dim', textContent: `외 ${s.hidden}개`})] : []);
+}
+
+api('status').then(route).catch(e => toast(e.message));
+</script>
+</body>
+</html>

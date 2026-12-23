@@ -45,3 +45,6 @@ python clicker.py --mobile --reload --ready eventCheck \
 ## 정석준의 생각 SEASON ZERO 광클 (PC, 매일 오후 5시)
 더블클릭 → 이벤트 번호 `1` → 날짜 `24` → 로그인 → Enter.
 서버가 "아직 시간 전"이라고 답하면 0.2초 뒤 최대 5번까지 다시 누릅니다.
+
+## 다른 도구
+- [텔레그램 파일 정리함](telegram-files/README.md): 대화방 파일을 정리해 보고 한번에 내려받기
