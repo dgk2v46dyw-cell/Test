@@ -17,6 +17,7 @@ class Demo:
 
     def __init__(self, count=260, delay=0.05):
         rnd, self.delay, self.data = random.Random(7), delay, {}
+        self.titles = {}
         for cid, _, _ in CHATS:
             when, items = datetime(2026, 12, 20, 21, 30), []
             for i in range(count if cid != 5 else 0, 0, -1):
@@ -37,6 +38,7 @@ class Demo:
     async def logout(self): pass
 
     async def chats(self):
+        self.titles = {i: t for i, t, _ in CHATS}
         return [dict(id=i, title=t, kind=k) for i, t, k in CHATS]
 
     async def page(self, chat, before, limit):

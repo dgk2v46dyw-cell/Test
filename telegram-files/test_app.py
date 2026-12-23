@@ -9,7 +9,7 @@ from telethon.tl import types as t
 from app import make_app
 from demo import Demo
 from downloads import CHUNK, Downloads
-from files import folder_for, kind_of, pick_path, safe_name
+from files import folder_for, kind_of, match_chat, pick_path, safe_name
 from telegram import Telegram, describe
 
 pytestmark = pytest.mark.asyncio
@@ -132,6 +132,27 @@ async def test_http(tmp_path):
             await asyncio.sleep(0.02)
         assert s["counts"] == {"done": 3}
         assert len([p for p in tmp_path.rglob("*") if p.is_file()]) == 3
+
+
+async def test_match_chat():
+    titles = {5: "사람", -7: "그룹", -1000000000123: "채널"}
+    assert [match_chat(titles, p) for p in (5, -7, -123, -1000000000123, 123, 10**12 - 7)] == [
+        5, -7, -1000000000123, -1000000000123, None, None]
+
+
+async def test_grab(tmp_path):
+    H = {"X-App": "telegram-files"}
+    async with TestClient(TestServer(make_app(Demo(count=20, delay=0), tmp_path))) as c:
+        async def grab(peer, ids, headers=H):
+            r = await c.post("/api/grab", json=dict(peer=peer, ids=ids), headers=headers)
+            return r.status, (await r.json() if r.content_type == "application/json" else {})
+        assert (await grab(1, [3], {}))[0] == 403
+        assert (await grab(1, [3, 4]))[1]["added"] == 2
+        for peer, ids, word in ((4, [3], "막은"), (99, [3], "없는 대화방"), (1, [999], "받을 파일이 없")):
+            status, body = await grab(peer, ids)
+            assert status == 400 and word in body["error"]
+        js = await (await c.get("/telegram-button.user.js")).text()
+        assert f"127.0.0.1:{c.port}" in js and "__PORT__" not in js
 
 
 def message(media, **kw):

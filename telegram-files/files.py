@@ -25,6 +25,14 @@ def kind_of(name, mime=""):
     return {"video": "video", "image": "photo", "audio": "audio", "text": "doc"}.get(top, "etc")
 
 
+def match_chat(titles, peer):
+    """텔레그램 웹이 쓰는 대화방 번호를 앱의 번호로 바꾼다. 없으면 None.
+
+    K 버전은 채널을 -123으로, 앱과 A 버전은 -1000000000123으로 적는다.
+    """
+    return next((i for i in (peer, peer - 10**12) if i in titles and (i == peer or peer < 0)), None)
+
+
 def safe_name(name, fallback="이름없음", limit=150):
     """남이 붙인 이름을 어느 운영체제에서도 안전한 '파일 이름 한 개'로 바꾼다."""
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f\u200e\u200f\u202a-\u202e\u2066-\u2069]', "_", name or "")

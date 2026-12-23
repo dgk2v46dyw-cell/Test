@@ -12,6 +12,7 @@ from pathlib import Path
 from aiohttp import web
 
 from downloads import Downloads
+from files import match_chat
 from telegram import Telegram, UserError
 
 HERE = Path(__file__).resolve().parent
@@ -101,9 +102,41 @@ async def download(request):
     if body["layout"] not in LAYOUTS:
         raise UserError("알 수 없는 정리 방식입니다.")
     items = await request.app[BACKEND].items(body["chat"], body["ids"])
-    request.app[STATE]["root"] = root
+    request.app[STATE].update(root=root, layout=body["layout"])
     added = request.app[DOWNLOADS].add(body["chat"], body["title"], items, root, body["layout"])
     return web.json_response(dict(added=added, asked=len(body["ids"])))
+
+
+@routes.get("/telegram-button.user.js")
+async def button_script(request):
+    port = request.transport.get_extra_info("sockname")[1]
+    text = (HERE / "telegram-button.user.js").read_text(encoding="utf-8").replace("__PORT__", str(port))
+    return web.Response(text=text, content_type="text/javascript", headers={"Cache-Control": "no-cache"})
+
+
+@routes.post("/api/grab")
+async def grab(request):
+    """텔레그램 웹에 붙인 버튼에서 온 요청. 마지막에 쓴 폴더와 정리 방식을 따른다."""
+    body = await request.json()
+    b, state = request.app[BACKEND], request.app[STATE]
+    if b.state != "ready":
+        raise UserError("정리함 앱에서 먼저 로그인하세요.")
+    chat = match_chat(b.titles, int(body["peer"]))
+    if chat is None:
+        await b.chats()  # 새로 들어간 대화방일 수 있다
+        chat = match_chat(b.titles, int(body["peer"]))
+    if chat is None:
+        raise UserError("정리함에 로그인한 계정에는 없는 대화방입니다.")
+    items = await b.items(chat, [int(i) for i in body["ids"][:100]])
+    if not items:
+        raise UserError("이 메시지에는 받을 파일이 없습니다.")
+    allowed = [i for i in items if not i["protected"]]
+    if not allowed:
+        raise UserError("채널에서 저장을 막은 파일이라 받을 수 없습니다.")
+    added = request.app[DOWNLOADS].add(chat, b.titles[chat], allowed, state["root"], state["layout"])
+    if not added:
+        raise UserError("이미 받고 있는 파일입니다.")
+    return web.json_response(dict(added=added, name=allowed[0]["name"]))
 
 
 @routes.get("/api/jobs")
@@ -134,7 +167,7 @@ async def open_folder(request):
 
 def make_app(backend, root=DEFAULT_ROOT):
     app = web.Application(middlewares=[guard], client_max_size=8 * 2**20)
-    app[BACKEND], app[STATE] = backend, {"root": Path(root)}
+    app[BACKEND], app[STATE] = backend, {"root": Path(root), "layout": "type"}
     app.add_routes(routes)
 
     async def lifespan(app):

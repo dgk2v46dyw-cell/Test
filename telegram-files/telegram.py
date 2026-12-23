@@ -68,7 +68,7 @@ class Telegram:
         os.chmod(self.dir, 0o700)  # 로그인 정보가 들어 있는 폴더
         self.config = self.dir / "api.json"
         self.client, self.state, self.phone, self.me = None, "need_api", None, ""
-        self.cache = {}
+        self.cache, self.titles = {}, {}
 
     async def start(self):
         if not self.config.exists():
@@ -140,7 +140,7 @@ class Telegram:
     async def logout(self):
         if self.client:
             await self.client.log_out()
-        self.client, self.cache, self.me = None, {}, ""
+        self.client, self.cache, self.titles, self.me = None, {}, {}, ""
         await self.start()
 
     async def chats(self):
@@ -148,6 +148,7 @@ class Telegram:
         async for d in self.client.iter_dialogs():
             kind = "channel" if d.is_channel and not d.is_group else "group" if d.is_group else "user"
             out.append(dict(id=d.id, title=d.name or "이름 없음", kind=kind))
+        self.titles = {c["id"]: c["title"] for c in out}
         return out
 
     async def page(self, chat, before, limit):
