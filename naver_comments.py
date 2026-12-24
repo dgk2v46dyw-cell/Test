@@ -1,4 +1,6 @@
-"""네이버 블로그 댓글 수집기: 글 링크만 넣으면 댓글·답글을 CSV(엑셀용)로 저장합니다.
+"""네이버 블로그 댓글 수집기: 글 링크만 넣으면 댓글·답글·스티커·사진을 저장합니다.
+
+결과: CSV(엑셀용), 이미지 폴더, 그림까지 한눈에 보는 HTML
 
 사용법:
   python naver_comments.py                       (실행 후 링크 붙여넣기)
@@ -11,28 +13,30 @@ import json
 import re
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qs, urlencode, urlparse
+from urllib.parse import parse_qs, quote, urlencode, urlparse
 from urllib.request import Request, urlopen
 
 API = "https://apis.naver.com/commentBox/cbox/web_naver_list_json.json"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
 PAGE_SIZE = 100
 DELAY = 0.5  # 페이지 사이 쉬는 시간(초). 서버에 부담을 주지 않도록 줄이지 마세요.
-COLUMNS = ["번호", "구분", "원댓글번호", "작성자", "블로그ID", "내용", "작성시각", "공감수", "스티커/사진"]
+COLUMNS = ["번호", "구분", "원댓글번호", "작성자", "블로그ID", "내용", "작성시각", "공감수", "스티커/사진", "이미지파일"]
+IMAGE_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif", "image/webp": ".webp"}
 
 
 class ScrapeError(Exception):
     """사용자에게 그대로 보여 줄 오류."""
 
 
-def fetch(url, referer="https://m.blog.naver.com/"):
-    """(최종 주소, 본문)을 돌려줍니다. 일시적인 오류는 3번까지 시도합니다."""
+def fetch_raw(url, referer="https://m.blog.naver.com/"):
+    """(최종 주소, 파일 종류, 내용)을 돌려줍니다. 일시적인 오류는 3번까지 시도합니다."""
     for attempt in range(3):
         try:
             with urlopen(Request(url, headers={"User-Agent": UA, "Referer": referer}), timeout=15) as r:
-                return r.geturl(), r.read().decode("utf-8", "replace")
+                return r.geturl(), r.headers.get_content_type(), r.read()
         except HTTPError as e:
             if e.code < 500 and e.code != 429:
                 raise ScrapeError(f"페이지를 열 수 없습니다 (HTTP {e.code}). 링크를 확인하세요.")
@@ -42,6 +46,11 @@ def fetch(url, referer="https://m.blog.naver.com/"):
         if attempt < 2:
             time.sleep(2 * (attempt + 1))
     raise ScrapeError(f"네이버에 연결하지 못했습니다: {error}")
+
+
+def fetch(url, **kw):
+    final_url, _, body = fetch_raw(url, **kw)
+    return final_url, body.decode("utf-8", "replace")
 
 
 def parse_link(link):
@@ -127,7 +136,57 @@ def for_excel(text):
     return "'" + text if text.startswith(("=", "+", "-", "@", "\t", "\r")) else text
 
 
-def to_rows(comments):
+def image_sources(c):
+    """댓글 하나에 달린 이미지들의 (파일 이름, 주소) 목록."""
+    if c.get("deleted"):
+        return []
+    found = []
+    sticker = re.fullmatch(r"(\w+)-(\d+)", c.get("stickerId") or "")
+    if sticker:
+        group, index = sticker.groups()
+        moving = (c.get("sticker") or {}).get("animation")
+        kind = "gif?type=pa50_50" if moving else "png?type=p100_100"  # 움직이는 스티커는 GIF로만 제공됨
+        found.append((f"스티커_{group}-{index}",
+                      f"https://storep-phinf.pstatic.net/{group}/original_{index}.{kind}"))
+    for i, image in enumerate(c.get("imageList") or [], 1):
+        url = image.get("url") or ""
+        if (urlparse(url).hostname or "").endswith(".pstatic.net"):  # 네이버 이미지 서버만
+            found.append((f"사진_{c['commentNo']}_{i}", url))
+    return found
+
+
+def download_images(comments, folder):
+    """이미지를 folder에 받고 {파일 이름(확장자 제외): 저장된 파일 이름}을 돌려줍니다."""
+    sources = dict(x for c in comments for x in image_sources(c))  # 같은 스티커는 한 번만
+    if not sources:
+        return {}
+    folder.mkdir(exist_ok=True)
+    have = {f.stem: f.name for f in folder.iterdir() if f.suffix in IMAGE_TYPES.values()}
+
+    def get(item):
+        stem, url = item
+        if stem in have:  # 다시 실행할 때는 받은 파일을 재사용
+            return stem, have[stem]
+        try:
+            _, kind, body = fetch_raw(url)
+        except ScrapeError:
+            return stem, None
+        if kind not in IMAGE_TYPES or not body:
+            return stem, None
+        temp = folder / f"{stem}.part"  # 도중에 끊겨도 깨진 이미지가 남지 않도록
+        temp.write_bytes(body)
+        temp.replace(folder / (stem + IMAGE_TYPES[kind]))
+        return stem, stem + IMAGE_TYPES[kind]
+
+    print(f"  이미지 {len(sources)}개 받는 중...")
+    with ThreadPoolExecutor(4) as pool:
+        files = {stem: name for stem, name in pool.map(get, sources.items()) if name}
+    if len(files) < len(sources):
+        print(f"주의: 이미지 {len(sources) - len(files)}개는 받지 못했습니다. 다시 실행하면 빠진 것만 받습니다.")
+    return files
+
+
+def to_rows(comments, files):
     """원댓글 바로 아래에 그 답글이 오도록 시간순으로 정리합니다."""
     when = {c["commentNo"]: c.get("sortValue") or 0 for c in comments}
 
@@ -153,21 +212,42 @@ def to_rows(comments):
             number.get(c["parentCommentNo"], "") if is_reply(c) else "",
             for_excel(clean(c.get("userName"))), for_excel(c.get("profileUserId") or ""), for_excel(content),
             (c.get("regTime") or "")[:19].replace("T", " "), c.get("sympathyCount") or 0, "+".join(extra),
+            "\n".join(files[stem] for stem, _ in image_sources(c) if stem in files),
         ])
     return rows
 
 
-def save(rows, blog_id, log_no):
-    folder = Path(__file__).resolve().parent
-    stem = f"댓글_{blog_id}_{log_no}"
-    for name in (folder / f"{stem}.csv", folder / f"{stem}_{time.strftime('%H%M%S')}.csv"):
+def save_csv(rows, base):
+    for path in (base.with_name(base.name + ".csv"), base.with_name(f"{base.name}_{time.strftime('%H%M%S')}.csv")):
         try:
-            with open(name, "w", newline="", encoding="utf-8-sig") as f:  # utf-8-sig: 엑셀 한글 깨짐 방지
+            with open(path, "w", newline="", encoding="utf-8-sig") as f:  # utf-8-sig: 엑셀 한글 깨짐 방지
                 csv.writer(f).writerows([COLUMNS, *rows])
-            return name
+            return path
         except PermissionError:  # 같은 파일을 엑셀로 열어 둔 경우 새 이름으로 저장
             continue
     raise ScrapeError("파일을 저장하지 못했습니다. 폴더 권한을 확인하세요.")
+
+
+def save_html(rows, base, title, link, image_folder):
+    """댓글과 그림을 함께 보는 페이지. 이미지 폴더와 같은 위치에 있어야 그림이 보입니다."""
+    e = html.escape
+    items = []
+    for number, kind, _, name, _, content, when, likes, _, images in rows:
+        pictures = "".join(f'<img loading="lazy" alt="" src="{quote(f"{image_folder.name}/{f}")}">'
+                           for f in images.split("\n") if f)
+        items.append(f'<li class="{"reply" if kind == "답글" else ""}"><small>{number} · <b>{e(name)}</b> · '
+                     f'{e(when)} · 공감 {likes}</small><p>{e(content)}</p>{pictures}</li>')
+    path = base.with_name(base.name + ".html")
+    path.write_text(f"""<!DOCTYPE html><html lang="ko"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width"><title>{e(title)} 댓글</title>
+<style>body{{max-width:720px;margin:24px auto;padding:0 16px;font-family:'Malgun Gothic',sans-serif;line-height:1.6}}
+ul{{list-style:none;padding:0}}li{{padding:12px 0;border-top:1px solid #ddd}}.reply{{margin-left:32px}}
+small{{color:#666}}p{{margin:4px 0;white-space:pre-wrap;overflow-wrap:anywhere}}
+img{{max-width:min(100%,320px);max-height:400px;margin-right:8px}}</style>
+<h1><a href="{e(link)}">{e(title)}</a></h1><ul>
+{chr(10).join(items)}
+</ul></html>""", encoding="utf-8")
+    return path
 
 
 def scrape(text):
@@ -178,10 +258,20 @@ def scrape(text):
     if not comments:
         print("댓글이 없습니다. (댓글을 막아 둔 글일 수도 있습니다)")
         return
-    rows = to_rows(comments)
-    path = save(rows, blog_id, log_no)
+    base = Path(__file__).resolve().parent / f"댓글_{blog_id}_{log_no}"
+    image_folder = base.with_name(base.name + "_이미지")
+    try:
+        files = download_images(comments, image_folder)
+        rows = to_rows(comments, files)
+        csv_path = save_csv(rows, base)
+        html_path = save_html(rows, base, title, f"https://blog.naver.com/{blog_id}/{log_no}", image_folder)
+    except OSError as e:
+        raise ScrapeError(f"파일을 저장하지 못했습니다: {e}")
     replies = sum(r[1] == "답글" for r in rows)
-    print(f"완료: 댓글 {len(rows) - replies}개 + 답글 {replies}개 → {path}")
+    print(f"완료: 댓글 {len(rows) - replies}개 + 답글 {replies}개, 이미지 파일 {len(files)}개")
+    print(f"  엑셀용: {csv_path}\n  그림과 함께 보기: {html_path}")
+    if files:
+        print(f"  이미지 폴더: {image_folder}")
     if len(rows) < total:
         print(f"주의: 네이버 기준 {total}개 중 {len(rows)}개만 받았습니다. 잠시 뒤 다시 실행해 보세요.")
 
