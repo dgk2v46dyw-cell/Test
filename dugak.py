@@ -155,14 +155,31 @@ class Helper:
     def logged_out(self):
         return "/mem/login" in self.page.url
 
+    def goto_list(self):
+        """강의 목록으로 이동. 사이트가 스스로 화면을 넘기는 중(로그인 직후 등)이면 끝나길 기다렸다가 다시 이동."""
+        for attempt in range(5):
+            self.pace("reload")
+            try:
+                self.page.goto(LIST_URL, wait_until="domcontentloaded")
+                return
+            except Exception as e:
+                if attempt == 4 or not any(w in str(e) for w in ("interrupted by another navigation", "ERR_ABORTED")):
+                    raise
+                try:
+                    self.page.wait_for_load_state("domcontentloaded", timeout=10000)
+                except Exception:
+                    pass
+
     def cards(self):
         """강의 목록 화면을 새로 받아서 강의들을 읽는다."""
-        self.pace("reload")
-        self.page.goto(LIST_URL, wait_until="domcontentloaded")
+        self.goto_list()
         if self.logged_out():
             return []
         for _ in range(30):
-            found = self.page.evaluate(JS_CARDS)
+            try:
+                found = self.page.evaluate(JS_CARDS)
+            except Exception:     # 화면이 넘어가는 중
+                found = []
             if found:
                 return [parse_card(t) for t in found]
             self.page.wait_for_timeout(100)
@@ -280,7 +297,11 @@ def choose(helper):
     """로그인 확인 → 강의와 자리 취향 고르기."""
     while True:
         input("\n브라우저에서 '학생 ID'로 로그인한 뒤, 이 창에서 Enter를 누르세요... ")
-        cards = helper.cards()
+        try:
+            cards = helper.cards()
+        except Exception as e:
+            print(f"화면을 여는 데 실패했어요. 잠시 뒤 다시 Enter를 눌러 주세요. ({str(e).splitlines()[0][:80]})")
+            continue
         if cards:
             break
         if helper.logged_out():
@@ -396,7 +417,7 @@ def main():
         ctx = open_browser(pw)
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         helper = Helper(page, dry)
-        page.goto(LIST_URL, wait_until="domcontentloaded")
+        helper.goto_list()
         lecture, wanted, max_row, style = choose(helper)
         now = datetime.now(KST)
         if lecture["mine"]:
