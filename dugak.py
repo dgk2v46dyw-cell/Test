@@ -93,8 +93,31 @@ def parse_card(text):
                 mine=mine.group(1) if mine else None)
 
 
-def rank_seats(seats, wanted, max_row, style, skip=()):
-    """신청할 순서대로 좌석을 정렬. 칠판이 화면 위쪽이므로 위에 있을수록 앞줄."""
+def split_sections(seats, width):
+    """좌석을 왼쪽부터 1분단, 2분단…으로 나눠 s['section']에 적고 분단 수를 돌려준다.
+    세로줄 사이가 통로만큼 벌어졌거나, 옆 세로줄과 좌석 이름의 알파벳이 다르면 다른 분단으로 본다."""
+    columns = []
+    for s in sorted(seats, key=lambda s: s["x"]):
+        if columns and s["x"] - columns[-1][0]["x"] < width / 2:
+            columns[-1].append(s)
+        else:
+            columns.append([s])
+    gaps = [b[0]["x"] - a[0]["x"] for a, b in zip(columns, columns[1:])]
+    normal = sorted(gaps)[len(gaps) // 2] if gaps else 0
+    section, before = 1, None
+    for k, col in enumerate(columns):
+        letters = {s["name"].split("-")[0] for s in col}
+        if k and (gaps[k - 1] > normal + width / 4 or not letters & before):
+            section += 1
+        before = letters
+        for s in col:
+            s["section"] = section
+    return section
+
+
+def rank_seats(seats, wanted, max_row, middle=(), skip=()):
+    """신청할 순서대로 좌석을 정렬: 지정 좌석 → 가운데 분단 앞줄부터 → (최후) 양 사이드 앞줄부터.
+    칠판이 화면 위쪽이므로 위에 있을수록 앞줄. middle은 가운데로 볼 분단 번호(비우면 자동)."""
     if not seats:
         return []
     height = sorted(s["h"] for s in seats)[len(seats) // 2]
@@ -104,16 +127,22 @@ def rank_seats(seats, wanted, max_row, style, skip=()):
         if last is None or s["y"] - last > height / 2:
             rows, last = rows + 1, s["y"]
         s["row"] = rows
-    center = (min(s["x"] for s in seats) + max(s["x"] for s in seats)) / 2
+    count = split_sections(seats, width)
+    left, right = min(s["x"] for s in seats), max(s["x"] for s in seats)
+    chosen = {m for m in middle if m <= count}
+    if not chosen and count >= 3:
+        chosen = set(range(2, count))          # 양 끝 분단만 뺀 나머지 (3분단이면 2, 4분단이면 2·3)
     for s in seats:
-        s["side"] = abs(s["x"] - center) / width   # 가운데에서 몇 칸 떨어졌는지
+        if chosen:
+            s["middle"] = s["section"] in chosen
+        else:                                  # 분단이 1~2개면 폭의 가운데 절반을 '가운데'로 봄
+            s["middle"] = abs(s["x"] - (left + right) / 2) <= (right - left) / 4 + 1
+    xs = [s["x"] for s in seats if s["middle"]] or [left, right]
+    center = (min(xs) + max(xs)) / 2
     free = [s for s in seats if s["free"] and s["name"] not in skip]
     first = [s for name in wanted for s in free if s["name"] == name]
     rest = [s for s in free if s not in first and s["row"] <= max_row]
-    if style == "2":     # 가운데 우선: 한 줄 뒤로 가는 것 = 옆으로 2칸 가는 것
-        rest.sort(key=lambda s: (s["row"] + s["side"] / 2, s["row"]))
-    else:                # 앞줄 우선: 무조건 앞줄, 같은 줄이면 가운데부터
-        rest.sort(key=lambda s: (s["row"], s["side"]))
+    rest.sort(key=lambda s: (not s["middle"], s["row"], round(abs(s["x"] - center)), s["x"]))
     return first + rest
 
 
@@ -315,14 +344,13 @@ def choose(helper):
         print(f"  {n}. {c['title']}  [강의일 {c['day']}]\n       신청기간 {when}"
               + (f"  ※ 이미 {c['mine']} 신청됨" if c["mine"] else ""))
     lecture = cards[int(ask("\n강의 번호 : ", [str(i + 1) for i in range(len(cards))], "")) - 1]
-    print("\n자리 고르는 방법")
-    print("  1. 앞줄 우선   (무조건 앞줄, 같은 줄이면 가운데부터)")
-    print("  2. 가운데 우선 (맨 앞 구석보다 조금 뒤 가운데)")
-    style = ask("번호 (그냥 Enter = 1) : ", ["1", "2"], "1")
+    print("\n자리 순서: 가운데 분단 앞줄부터 → 가운데가 다 차면 최후로 양 사이드")
+    middle = {int(v) for v in re.findall(r"\d+", input(
+        "가운데로 볼 분단 번호 (왼쪽부터 1, 2, 3… / 예: 2 또는 2,3 / 그냥 Enter = 양 끝만 빼고 자동) : "))}
     max_row = int(ask("몇 번째 줄까지 괜찮아요? (그냥 Enter = 5) : ", [str(i) for i in range(1, 51)], "5"))
     wanted = re.findall(r"[A-Z]+-\d+-\d+", input(
         "꼭 먼저 시도할 좌석이 있으면 순서대로 (예: A-1-7, A-1-6 / 없으면 Enter) : ").upper())
-    return lecture, wanted, max_row, style
+    return lecture, wanted, max_row, middle
 
 
 def wait_for_open(helper, lecture):
@@ -349,7 +377,7 @@ def wait_for_open(helper, lecture):
     clicker.wait_until(target, offset)
 
 
-def run(helper, lecture, wanted, max_row, style):
+def run(helper, lecture, wanted, max_row, middle):
     """좌석표 열기 → 순위대로 신청 → 목록 화면에서 실제로 신청됐는지 확인."""
     skip, seats, deadline, tries = set(), [], time.time() + RETRY_SECONDS, 0
     while tries < MAX_TRIES:
@@ -369,12 +397,15 @@ def run(helper, lecture, wanted, max_row, style):
                     return "❌ 좌석표가 열리지 않았습니다. 브라우저에서 직접 신청하세요."
                 print("  아직 좌석표가 안 열렸어요 → 다시 확인")
                 continue
-        order = rank_seats(seats, wanted, max_row, style, skip)
+        order = rank_seats(seats, wanted, max_row, middle, skip)
         if not order:
             return f"❌ {max_row}번째 줄까지 빈자리가 없습니다. 브라우저에서 직접 골라 주세요."
         seat = order[0]
+        if not skip:
+            print(f"  강의실: {max(s['section'] for s in seats)}개 분단으로 보임 / 시도할 순서: "
+                  + ", ".join(s["name"] for s in order[:8]) + " …")
         skip.add(seat["name"])
-        print(f"  → {seat['name']} ({seat['row']}번째 줄) 시도")
+        print(f"  → {seat['name']} ({seat['row']}번째 줄, {'가운데' if seat['middle'] else '사이드'}) 시도")
         result = helper.apply(seat)
         if result == "skip":      # 눌러도 선택되지 않는 자리 → 서버에 보낸 것 없이 다음 자리
             if len(skip) >= 40:
@@ -418,7 +449,7 @@ def main():
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         helper = Helper(page, dry)
         helper.goto_list()
-        lecture, wanted, max_row, style = choose(helper)
+        lecture, wanted, max_row, middle = choose(helper)
         now = datetime.now(KST)
         if lecture["mine"]:
             result = f"이미 {lecture['mine']} 좌석이 신청돼 있어요. 바꾸려면 사이트에서 직접 '신청 취소' 후 다시 실행하세요."
@@ -431,7 +462,7 @@ def main():
             result = "🟡 강의 목록은 잘 읽혔어요. 아직 신청기간 전이라 좌석 고르기 연습은 할 수 없어요."
         else:
             wait_for_open(helper, lecture)
-            result = run(helper, lecture, wanted, max_row, style)
+            result = run(helper, lecture, wanted, max_row, middle)
         print(f"\n\a결과: {result}")
         input("\n브라우저를 확인한 뒤 Enter를 누르면 종료됩니다... ")
         try:
